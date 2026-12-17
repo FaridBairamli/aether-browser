@@ -8,14 +8,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 $AppName = "Aether Browser"
-$AppVersion = "0.4.3"
+$AppVersion = "0.4.4"
 $InstallDir = Join-Path $env:LOCALAPPDATA "Aether"
 
 if ([string]::IsNullOrWhiteSpace($SourceExe)) {
     $candidates = @(
         (Join-Path $PSScriptRoot "aether.exe"),
         "C:\Users\Farid\AppData\Local\aether-target\release\aether.exe",
-        (Join-Path $PSScriptRoot "..\dist\Aether-0.4.3-win64\aether.exe")
+        (Join-Path $PSScriptRoot "..\dist\Aether-0.4.4-win64\aether.exe")
     )
     foreach ($c in $candidates) {
         if (Test-Path $c) { $SourceExe = $c; break }

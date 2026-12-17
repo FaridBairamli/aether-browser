@@ -196,3 +196,15 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   4. **Docs & Release (`v0.4.3`):** Updated `README.md` with Universal MCP setup commands, bumped versions to `0.4.3`, and packaged `dist/Aether-0.4.3-win64.zip` while preserving `0.3.0`, `0.4.0`, `0.4.1`, and `0.4.2`.
 - **Where:** `crates/browser-ai/src/lib.rs`, `crates/browser-app/src/main.rs`, `README.md`, `Cargo.toml`, `installer/aether.iss`, `installer/Install-Aether.ps1`, `dist/Aether-0.4.3-win64.zip`.
 - **Why:** Let users connect any MCP-capable AI coding agent (Claude Code, Codex, Cursor, etc.) to Aether seamlessly and provide fast 1-click access to extensions right beside the search bar.
+
+---
+
+## 2026-12-17 — v0.4.4: Sidebar Spacing & Clamped Tooltips + AI Project Index & Skills
+
+- **What:**
+  1. **Workspaces Strip Elevation:** Raised the `Personal` / `Work` / `+` workspace strip (`dock_y - 74..dock_y - 34`) with clean vertical breathing room above the bottom dock pill and adjusted `tab_area_h` (`height - 144`) so workspace buttons never overlap the dock or tabs.
+  2. **Sidebar-Clamped Bottom Dock Tooltips:** Replaced egui's unclipped `.on_hover_text()` on bottom dock icons with custom-painted tooltip pills clamped strictly within `[drawer_rect.min.x + 8, drawer_rect.max.x - 8]` directly above the hovered icon so WebView2 never cuts off tooltip text (e.g., `Bookmarks (Ctrl+B)`).
+  3. **Project Index, Rules & Workspace Skills:** Added `AGENTS.md`, `GEMINI.md`, `PROJECT_INDEX.md`, and 4 auto-discovered workspace skills in `.agents/skills/` (`aether-build-release`, `aether-ui-development`, `aether-mcp-integration`, `aether-engine-debugging`) so any new conversation or AI coding agent immediately understands the entire project.
+  4. **Versioned Release (`v0.4.4`):** Bumped workspace/installer/README versions to `0.4.4` and packaged `dist/Aether-0.4.4-win64.zip` while preserving `0.3.0`–`0.4.3`.
+- **Where:** `crates/browser-app/src/main.rs`, `AGENTS.md`, `GEMINI.md`, `PROJECT_INDEX.md`, `.agents/skills/*/SKILL.md`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
+- **Why:** Eliminate bottom-dock overlap and WebView2 tooltip clipping, and make the repository self-documenting for instant onboarding in future AI sessions.

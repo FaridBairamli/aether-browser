@@ -2952,7 +2952,7 @@ if ($h -ne [IntPtr]::Zero) {{
         ui.set_min_size(drawer_rect.size());
 
         let tab_area_top = drawer_rect.min.y + 6.0;
-        let tab_area_h = (drawer_rect.height() - 128.0).max(80.0);
+        let tab_area_h = (drawer_rect.height() - 144.0).max(80.0);
         let tab_area_rect = Rect::from_min_size(
             Pos2::new(drawer_rect.min.x, tab_area_top),
             Vec2::new(drawer_rect.width(), tab_area_h),
@@ -3230,12 +3230,12 @@ if ($h -ne [IntPtr]::Zero) {{
             self.close_tab(i);
         }
 
-        // 2. Workspaces Strip (Personal, Work, +) docked right above the bottom track (fades in)
+        // 2. Workspaces Strip (Personal, Work, +) with clean breathing room above the bottom dock
         let dock_y = drawer_rect.max.y - 24.0;
         if anim_t > 0.35 {
             let ws_rect = Rect::from_min_max(
-                Pos2::new(drawer_rect.min.x + 10.0, dock_y - 54.0),
-                Pos2::new(drawer_rect.max.x - 8.0, dock_y - 20.0),
+                Pos2::new(drawer_rect.min.x + 10.0, dock_y - 74.0),
+                Pos2::new(drawer_rect.max.x - 8.0, dock_y - 34.0),
             );
             let mut ws_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -3365,18 +3365,18 @@ if ($h -ne [IntPtr]::Zero) {{
         }
 
         // Helper closure to paint an interactive dock icon at any (x, y) center along the track
-        let dock_icon_at = |ui: &mut egui::Ui,
-                            id_salt: &str,
-                            center: Pos2,
-                            glyph: &str,
-                            size: f32,
-                            alpha: f32,
-                            tooltip: &str|
+        // and capture a sidebar-clamped tooltip so WebView2 never clips it!
+        let mut hovered_dock_tip: Option<(Pos2, &'static str)> = None;
+        let mut dock_icon_at = |ui: &mut egui::Ui,
+                                id_salt: &str,
+                                center: Pos2,
+                                glyph: &str,
+                                size: f32,
+                                alpha: f32,
+                                tooltip: &'static str|
          -> bool {
             let rect = Rect::from_center_size(center, Vec2::new(28.0, 28.0));
-            let resp = ui
-                .interact(rect, ui.id().with(id_salt), Sense::click())
-                .on_hover_text(tooltip);
+            let resp = ui.interact(rect, ui.id().with(id_salt), Sense::click());
             if resp.hovered() {
                 ui.painter().rect_filled(
                     rect,
@@ -3389,6 +3389,9 @@ if ($h -ne [IntPtr]::Zero) {{
                     ),
                 );
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
+                if anim_t > 0.65 {
+                    hovered_dock_tip = Some((center, tooltip));
+                }
             }
             let base_col = if resp.hovered() { p.text } else { p.text_muted };
             let col = Color32::from_rgba_unmultiplied(
@@ -3416,7 +3419,7 @@ if ($h -ne [IntPtr]::Zero) {{
             "👤",
             13.5,
             1.0,
-            "Command Palette (Ctrl+K) / Profile",
+            "Command Palette (Ctrl+K)",
         ) {
             self.show_command_palette = true;
             self.palette_query.clear();
@@ -3481,6 +3484,32 @@ if ($h -ne [IntPtr]::Zero) {{
             ) {
                 self.open_new_tab("aether://downloads".to_string(), false, ctx);
             }
+        }
+
+        // Paint dock tooltip strictly clamped inside the sidebar so WebView2 never clips it
+        if let Some((anchor, tip)) = hovered_dock_tip {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(tip.to_string(), FontId::proportional(11.5), p.text);
+            let tip_w = galley.size().x + 16.0;
+            let tip_h = galley.size().y + 10.0;
+            let min_x = drawer_rect.min.x + 8.0;
+            let max_x = (drawer_rect.max.x - tip_w - 8.0).max(min_x);
+            let tip_x = (anchor.x - tip_w * 0.5).clamp(min_x, max_x);
+            let tip_y = y0 - 20.0 - tip_h;
+            let tip_rect = Rect::from_min_size(Pos2::new(tip_x, tip_y), Vec2::new(tip_w, tip_h));
+            ui.painter().rect_filled(tip_rect, CornerRadius::same(7), p.surface);
+            ui.painter().rect_stroke(
+                tip_rect,
+                CornerRadius::same(7),
+                Stroke::new(1.0_f32, p.border),
+                StrokeKind::Inside,
+            );
+            ui.painter().galley(
+                Pos2::new(tip_rect.min.x + 8.0, tip_rect.min.y + 5.0),
+                galley,
+                p.text,
+            );
         }
 
         if let Some(ws_id) = switch_ws {
