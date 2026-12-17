@@ -135,6 +135,13 @@ pub enum NewTabMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartupMode {
+    RestoreSession,
+    NewTab,
+    CustomHomepage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SearchEnginePref {
     Brave,
     Google,
@@ -239,6 +246,30 @@ pub struct BrowserSettings {
     pub default_engine_webview2: bool,
     #[serde(default = "default_true")]
     pub sidebar_auto_collapse: bool,
+    #[serde(default = "default_startup_mode")]
+    pub startup_mode: StartupMode,
+    #[serde(default = "default_homepage_url")]
+    pub homepage_url: String,
+    #[serde(default = "default_true")]
+    pub search_suggestions_enabled: bool,
+    #[serde(default = "default_download_dir")]
+    pub download_dir: String,
+    #[serde(default)]
+    pub ask_where_to_save: bool,
+    #[serde(default = "default_language")]
+    pub preferred_language: String,
+    #[serde(default = "default_true")]
+    pub show_extensions_bar: bool,
+    #[serde(default = "default_zoom")]
+    pub default_zoom_percent: u32,
+    #[serde(default = "default_font_size")]
+    pub default_font_size: u32,
+    #[serde(default = "default_true")]
+    pub smooth_scrolling: bool,
+    #[serde(default = "default_true")]
+    pub send_do_not_track: bool,
+    #[serde(default = "default_true")]
+    pub https_only_mode: bool,
 }
 
 fn default_theme() -> ThemePreset {
@@ -265,6 +296,26 @@ fn default_sync_folder() -> String {
 fn default_profile_name() -> String {
     "Default".to_string()
 }
+fn default_startup_mode() -> StartupMode {
+    StartupMode::RestoreSession
+}
+fn default_homepage_url() -> String {
+    "https://www.google.com".to_string()
+}
+fn default_download_dir() -> String {
+    directories::UserDirs::new()
+        .and_then(|u| u.download_dir().map(|p| p.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "C:\\Users\\Downloads".to_string())
+}
+fn default_language() -> String {
+    "en-US".to_string()
+}
+fn default_zoom() -> u32 {
+    100
+}
+fn default_font_size() -> u32 {
+    15
+}
 
 impl Default for BrowserSettings {
     fn default() -> Self {
@@ -289,6 +340,18 @@ impl Default for BrowserSettings {
             auto_webview2: true,
             default_engine_webview2: true,
             sidebar_auto_collapse: true,
+            startup_mode: default_startup_mode(),
+            homepage_url: default_homepage_url(),
+            search_suggestions_enabled: true,
+            download_dir: default_download_dir(),
+            ask_where_to_save: false,
+            preferred_language: default_language(),
+            show_extensions_bar: true,
+            default_zoom_percent: default_zoom(),
+            default_font_size: default_font_size(),
+            smooth_scrolling: true,
+            send_do_not_track: true,
+            https_only_mode: true,
         }
     }
 }

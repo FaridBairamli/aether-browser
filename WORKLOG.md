@@ -242,3 +242,14 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   3. **Versioned Release (`v0.4.6`):** Bumped workspace, installer, and README versions to `0.4.6` and packaged `dist/Aether-0.4.6-win64.zip` while preserving `0.3.0`–`0.4.5`.
 - **Where:** `crates/browser-app/src/main.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
 - **Why:** Place Downloads and Settings in immediate reach right beside the search bar and keep the sliding sidebar bottom dock uncluttered.
+
+---
+
+## 2026-12-17 — v0.5.0: Professional 7-Tab Settings Hub & Full Browser Configuration Suite
+
+- **What:**
+  1. **Expanded `BrowserSettings` (`browser-storage`):** Added standard modern browser preferences with backward-compatible serde defaults: `startup_mode` (`RestoreSession` / `NewTab` / `CustomHomepage`), `homepage_url`, `search_suggestions_enabled`, `download_dir`, `ask_where_to_save`, `preferred_language`, `show_extensions_bar`, `default_zoom_percent` (75–150%), `default_font_size` (12–20px), `smooth_scrolling`, `send_do_not_track`, and `https_only_mode`.
+  2. **Tabbed Professional Settings Hub (`aether://settings`):** Replaced the single-column settings page with a 2-column, 7-category tabbed hub (`General`, `Appearance`, `Privacy & Security`, `Performance`, `AI & MCP`, `Sync & Profiles`, `Shortcuts & About`) featuring a live settings search bar, crisp 3A Stealth Carbon cards, working **Clear Browsing History** / **Clear Downloads** / **Free RAM Now** / **Copy Claude Code, Codex & Cursor MCP** / **Reset to Defaults** controls, and live wiring into downloads, search suggestions, and Extensions Bar visibility.
+  3. **Milestone Release (`v0.5.0`):** Bumped workspace, installer, and README versions to `0.5.0` and packaged `dist/Aether-0.5.0-win64.zip` while preserving `0.3.0`–`0.4.6`.
+- **Where:** `crates/browser-storage/src/lib.rs`, `crates/browser-app/src/main.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
+- **Why:** Deliver a clean, categorized, professional browser settings experience covering every standard preference users expect in a desktop browser.

@@ -12,8 +12,8 @@ use browser_ai::{
 use browser_plugins::{PluginHost, PluginManifest};
 use browser_storage::sync::{export_encrypted_sync, import_encrypted_sync};
 use browser_storage::{
-    BrowserSettings, DohPref, NewTabMode, SavedSession, SavedTab, SearchEnginePref, Storage,
-    TabPosition, ThemePreset, Workspace,
+    BrowserSettings, DohPref, NewTabMode, SavedSession, SavedTab, SearchEnginePref, StartupMode,
+    Storage, TabPosition, ThemePreset, Workspace,
 };
 use eframe::egui;
 use egui::{
@@ -320,6 +320,67 @@ struct OmniboxItem {
     target: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Appearance,
+    Privacy,
+    Performance,
+    AiMcp,
+    SyncProfiles,
+    ShortcutsAbout,
+}
+
+impl SettingsTab {
+    fn all() -> &'static [SettingsTab] {
+        &[
+            SettingsTab::General,
+            SettingsTab::Appearance,
+            SettingsTab::Privacy,
+            SettingsTab::Performance,
+            SettingsTab::AiMcp,
+            SettingsTab::SyncProfiles,
+            SettingsTab::ShortcutsAbout,
+        ]
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsTab::General => "General",
+            SettingsTab::Appearance => "Appearance",
+            SettingsTab::Privacy => "Privacy & Security",
+            SettingsTab::Performance => "Performance",
+            SettingsTab::AiMcp => "AI & MCP",
+            SettingsTab::SyncProfiles => "Sync & Profiles",
+            SettingsTab::ShortcutsAbout => "Shortcuts & About",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            SettingsTab::General => "⚙",
+            SettingsTab::Appearance => "◆",
+            SettingsTab::Privacy => "🔒",
+            SettingsTab::Performance => "⚡",
+            SettingsTab::AiMcp => "●",
+            SettingsTab::SyncProfiles => "👤",
+            SettingsTab::ShortcutsAbout => "ℹ",
+        }
+    }
+
+    fn keywords(self) -> &'static str {
+        match self {
+            SettingsTab::General => "general startup homepage new tab search engine brave google downloads language",
+            SettingsTab::Appearance => "appearance theme dark light nord catppuccin emerald tab bar sidebar address bar extensions zoom font scroll",
+            SettingsTab::Privacy => "privacy security adblock blocker tracker cookies do not track dnt https dns doh clear history downloads",
+            SettingsTab::Performance => "performance engine webview2 rust memory ram hibernate gpu directx12",
+            SettingsTab::AiMcp => "ai gemini api key model mcp claude code codex cursor windsurf antigravity stdio http port",
+            SettingsTab::SyncProfiles => "sync google drive encrypted aes passphrase profiles vault bitwarden password",
+            SettingsTab::ShortcutsAbout => "shortcuts vim keyboard about version reset defaults github",
+        }
+    }
+}
+
 struct AetherApp {
     tabs: Vec<Tab>,
     active_tab: usize,
@@ -364,6 +425,8 @@ struct AetherApp {
     show_extensions_popover: bool,
     show_mcp_popover: bool,
     extensions_bar_rect: Rect,
+    settings_tab: SettingsTab,
+    settings_search: String,
     show_command_palette: bool,
     palette_query: String,
     palette_selected: usize,
@@ -466,6 +529,8 @@ impl AetherApp {
             show_extensions_popover: false,
             show_mcp_popover: false,
             extensions_bar_rect: Rect::NOTHING,
+            settings_tab: SettingsTab::General,
+            settings_search: String::new(),
             show_command_palette: false,
             palette_query: String::new(),
             palette_selected: 0,
@@ -915,6 +980,7 @@ impl AetherApp {
         let http = self.http.clone();
         let tx = self.tx.clone();
         let egui_ctx = ctx.clone();
+        let configured_dl_dir = self.settings.download_dir.trim().to_string();
 
         std::thread::spawn(move || {
             let filename = url::Url::parse(&raw_url)
@@ -923,9 +989,13 @@ impl AetherApp {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "download.bin".to_string());
 
-            let dl_dir = directories::UserDirs::new()
-                .and_then(|u| u.download_dir().map(|p| p.to_path_buf()))
-                .unwrap_or_else(|| PathBuf::from("."));
+            let dl_dir = if !configured_dl_dir.is_empty() {
+                PathBuf::from(&configured_dl_dir)
+            } else {
+                directories::UserDirs::new()
+                    .and_then(|u| u.download_dir().map(|p| p.to_path_buf()))
+                    .unwrap_or_else(|| PathBuf::from("."))
+            };
             let _ = std::fs::create_dir_all(&dl_dir);
             let save_path = dl_dir.join(&filename);
 
@@ -2023,7 +2093,10 @@ if ($h -ne [IntPtr]::Zero) {{
                                 if resp.changed() {
                                     self.selected_suggestion = None;
                                     let q = self.address_input.trim().to_string();
-                                    if q.len() >= 2 && !q.starts_with("aether://") {
+                                    if self.settings.search_suggestions_enabled
+                                        && q.len() >= 2
+                                        && !q.starts_with("aether://")
+                                    {
                                         self.show_suggestions = true;
                                         self.last_typed_at = Some(Instant::now());
                                     } else {
@@ -2176,7 +2249,8 @@ if ($h -ne [IntPtr]::Zero) {{
                         });
                     self.address_bar_rect = pill_resp.response.rect;
 
-                    // Extensions Bar directly to the right of the search bar
+                    // Extensions Bar directly to the right of the search bar (toggleable in Settings)
+                    if self.settings.show_extensions_bar {
                     let ext_bar_resp = Frame::new()
                         .fill(p.surface)
                         .stroke(Stroke::new(1.0_f32, p.border))
@@ -2261,6 +2335,7 @@ if ($h -ne [IntPtr]::Zero) {{
                             });
                         });
                     self.extensions_bar_rect = ext_bar_resp.response.rect;
+                    }
 
                     // Downloads & Settings quick icons directly to the right of the search/extensions bar
                     Frame::new()
@@ -2723,7 +2798,10 @@ if ($h -ne [IntPtr]::Zero) {{
                                 if resp.changed() {
                                     self.selected_suggestion = None;
                                     let q = self.address_input.trim().to_string();
-                                    if q.len() >= 2 && !q.starts_with("aether://") {
+                                    if self.settings.search_suggestions_enabled
+                                        && q.len() >= 2
+                                        && !q.starts_with("aether://")
+                                    {
                                         self.show_suggestions = true;
                                         self.last_typed_at = Some(Instant::now());
                                     } else {
@@ -4920,133 +4998,491 @@ if ($h -ne [IntPtr]::Zero) {{
                 });
             }
             "aether://settings" => {
-                ScrollArea::vertical().show(ui, |ui| {
-                    Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
-                        ui.label(RichText::new("Aether Settings").size(22.0).strong().color(p.text));
-                        ui.add_space(14.0);
-                        ui.separator();
-                        ui.add_space(16.0);
+                self.render_settings_page(ui, ctx, &mut nav);
+            }
+            _ => {}
+        }
 
-                        let mut changed = false;
-                        let mut switch_to_profile: Option<String> = None;
+        nav
+    }
 
-                        // Card 1: Appearance & Layout
+    fn render_settings_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        nav: &mut Option<String>,
+    ) {
+        let p = self.palette();
+        let mut changed = false;
+        let mut switch_to_profile: Option<String> = None;
+        let mut free_ram_now = false;
+        let mut clear_history_now = false;
+        let mut clear_downloads_now = false;
+        let mut reset_defaults_now = false;
+        let mut open_vault_now = false;
+        let mut copied_toast: Option<String> = None;
+
+        // Auto-select first matching tab when user types in settings search
+        let search_q = self.settings_search.trim().to_ascii_lowercase();
+        if !search_q.is_empty() && !self.settings_tab.keywords().contains(&search_q) {
+            if let Some(&first_match) = SettingsTab::all()
+                .iter()
+                .find(|t| t.keywords().contains(&search_q))
+            {
+                self.settings_tab = first_match;
+            }
+        }
+
+        let avail = ui.available_rect_before_wrap();
+        let nav_w = 224.0_f32.min((avail.width() * 0.28).max(176.0));
+        let nav_rect = Rect::from_min_size(avail.min, Vec2::new(nav_w, avail.height()));
+        let content_rect = Rect::from_min_max(
+            Pos2::new(avail.min.x + nav_w + 1.0, avail.min.y),
+            avail.max,
+        );
+
+        // Left Settings Category Navigation Rail
+        ui.painter().rect_filled(nav_rect, CornerRadius::ZERO, p.sidebar_bg);
+        ui.painter().line_segment(
+            [
+                Pos2::new(nav_rect.max.x, nav_rect.min.y),
+                Pos2::new(nav_rect.max.x, nav_rect.max.y),
+            ],
+            Stroke::new(1.0_f32, p.border),
+        );
+
+        let mut nav_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(nav_rect.shrink2(Vec2::new(14.0, 20.0)))
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        nav_ui.horizontal(|ui| {
+            if let Some(tex) = &self.app_logo_tex {
+                ui.image((tex.id(), Vec2::new(22.0, 22.0)));
+            }
+            ui.label(RichText::new("Settings").size(18.0).strong().color(p.text));
+        });
+        nav_ui.add_space(12.0);
+
+        // Search Settings box
+        Frame::new()
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(8, 5))
+            .show(&mut nav_ui, |ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.settings_search)
+                        .frame(false)
+                        .desired_width(ui.available_width())
+                        .font(FontId::proportional(12.5))
+                        .hint_text("Search settings…"),
+                );
+            });
+        nav_ui.add_space(14.0);
+
+        for &tab in SettingsTab::all() {
+            let matches_filter = search_q.is_empty() || tab.keywords().contains(&search_q);
+            let is_active = self.settings_tab == tab;
+            let row_w = nav_ui.available_width();
+            let (row_rect, resp) =
+                nav_ui.allocate_exact_size(Vec2::new(row_w, 34.0), Sense::click());
+            let fill = if is_active {
+                p.surface_active
+            } else if resp.hovered() {
+                p.surface_hover
+            } else {
+                Color32::TRANSPARENT
+            };
+            nav_ui.painter().rect_filled(row_rect, CornerRadius::same(8), fill);
+            if is_active {
+                let bar = Rect::from_min_size(
+                    Pos2::new(row_rect.min.x + 2.0, row_rect.min.y + 7.0),
+                    Vec2::new(2.5, row_rect.height() - 14.0),
+                );
+                nav_ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent);
+            }
+            let text_col = if is_active {
+                p.text
+            } else if matches_filter {
+                p.text_muted
+            } else {
+                Color32::from_rgba_unmultiplied(p.text_muted.r(), p.text_muted.g(), p.text_muted.b(), 95)
+            };
+            let icon_col = if tab == SettingsTab::AiMcp && self.mcp_handle.running {
+                p.success
+            } else {
+                text_col
+            };
+            nav_ui.painter().text(
+                Pos2::new(row_rect.min.x + 18.0, row_rect.center().y),
+                egui::Align2::CENTER_CENTER,
+                tab.icon(),
+                FontId::proportional(13.0),
+                icon_col,
+            );
+            nav_ui.painter().text(
+                Pos2::new(row_rect.min.x + 34.0, row_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                tab.label(),
+                FontId::proportional(13.0),
+                text_col,
+            );
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.settings_tab = tab;
+            }
+            nav_ui.add_space(3.0);
+        }
+
+        // Right Settings Content Panel
+        let mut content_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        ScrollArea::vertical()
+            .id_salt("settings_content_scroll")
+            .show(&mut content_ui, |ui| {
+                Frame::new().inner_margin(Margin::symmetric(34, 24)).show(ui, |ui| {
+                    ui.set_max_width(720.0);
+
+                    let section_card = |ui: &mut egui::Ui,
+                                        title: &str,
+                                        subtitle: &str,
+                                        body: &mut dyn FnMut(&mut egui::Ui)| {
                         Frame::new()
                             .fill(p.surface)
                             .stroke(Stroke::new(1.0_f32, p.border))
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(Margin::same(20))
                             .show(ui, |ui| {
-                                ui.set_max_width(660.0);
-                                ui.label(RichText::new("APPEARANCE & LAYOUT").size(11.0).strong().color(p.accent));
-                                ui.add_space(10.0);
+                                ui.set_min_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(title)
+                                        .size(11.0)
+                                        .strong()
+                                        .color(p.accent),
+                                );
+                                if !subtitle.is_empty() {
+                                    ui.label(
+                                        RichText::new(subtitle)
+                                            .size(12.0)
+                                            .color(p.text_muted),
+                                    );
+                                }
+                                ui.add_space(12.0);
+                                body(ui);
+                            });
+                        ui.add_space(14.0);
+                    };
 
+                    match self.settings_tab {
+                        SettingsTab::General => {
+                            ui.label(RichText::new("General").size(22.0).strong().color(p.text));
+                            ui.label(RichText::new("Startup behavior, default search engine, downloads, and language.").size(12.5).color(p.text_muted));
+                            ui.add_space(16.0);
+
+                            section_card(ui, "ON STARTUP & NEW TAB", "Choose what opens when Aether launches or when you press Ctrl+T.", &mut |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new("Theme Preset:").strong());
-                                    for &preset in ThemePreset::all() {
-                                        changed |= ui
-                                            .selectable_value(&mut self.settings.theme, preset, preset.name())
-                                            .changed();
-                                    }
+                                    ui.label(RichText::new("On Startup:").strong());
+                                    changed |= ui.selectable_value(&mut self.settings.startup_mode, StartupMode::RestoreSession, "Continue where you left off").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.startup_mode, StartupMode::NewTab, "Open New Tab page").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.startup_mode, StartupMode::CustomHomepage, "Open Homepage").changed();
                                 });
-
+                                if self.settings.startup_mode == StartupMode::CustomHomepage {
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Homepage URL:").strong());
+                                        changed |= ui.add(
+                                            TextEdit::singleline(&mut self.settings.homepage_url)
+                                                .desired_width(340.0)
+                                                .hint_text("https://www.google.com"),
+                                        ).changed();
+                                    });
+                                }
                                 ui.add_space(10.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Tab Bar Position:").strong());
-                                    changed |= ui
-                                        .selectable_value(&mut self.settings.tab_position, TabPosition::Left, "Left Sidebar")
-                                        .changed();
-                                    changed |= ui
-                                        .selectable_value(&mut self.settings.tab_position, TabPosition::Top, "Top Bar")
-                                        .changed();
-                                });
-
-                                ui.add_space(8.0);
-                                changed |= ui
-                                    .checkbox(&mut self.settings.show_address_bar, "Always show Address Bar (Ctrl+Shift+B)")
-                                    .changed();
-
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new("New Tab Page:").strong());
                                     changed |= ui.selectable_value(&mut self.settings.new_tab_mode, NewTabMode::InstantSearch, "Instant Search").changed();
                                     changed |= ui.selectable_value(&mut self.settings.new_tab_mode, NewTabMode::Dashboard, "Dashboard").changed();
                                     changed |= ui.selectable_value(&mut self.settings.new_tab_mode, NewTabMode::Blank, "Blank").changed();
                                 });
+                            });
 
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
+                            section_card(ui, "SEARCH ENGINE & OMNIBOX", "Configure your default search provider and live autocomplete suggestions.", &mut |ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new("Default Search Engine:").strong());
                                     changed |= ui.selectable_value(&mut self.settings.search_engine, SearchEnginePref::Brave, "Brave Search").changed();
                                     changed |= ui.selectable_value(&mut self.settings.search_engine, SearchEnginePref::Google, "Google").changed();
                                 });
+                                ui.add_space(8.0);
+                                changed |= ui.checkbox(&mut self.settings.search_suggestions_enabled, "Show live search suggestions & inline URL autocomplete in the address bar").changed();
                             });
 
-                        ui.add_space(14.0);
-
-                        // Card 2: Gemini AI & Antigravity MCP Control
-                        Frame::new()
-                            .fill(p.surface)
-                            .stroke(Stroke::new(1.0_f32, p.border))
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(Margin::same(20))
-                            .show(ui, |ui| {
-                                ui.set_max_width(660.0);
-                                ui.label(RichText::new("GEMINI AI & ANTIGRAVITY CONTROL").size(11.0).strong().color(p.accent));
+                            section_card(ui, "DOWNLOADS & LANGUAGE", "Where downloaded files are saved and preferred page language.", &mut |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Download Folder:").strong());
+                                    changed |= ui.add(
+                                        TextEdit::singleline(&mut self.settings.download_dir)
+                                            .desired_width(360.0),
+                                    ).changed();
+                                });
+                                ui.add_space(8.0);
+                                changed |= ui.checkbox(&mut self.settings.ask_where_to_save, "Ask where to save each file before downloading").changed();
                                 ui.add_space(10.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Preferred Language:").strong());
+                                    for (code, name) in [
+                                        ("en-US", "English (US)"),
+                                        ("az-AZ", "Azərbaycan"),
+                                        ("tr-TR", "Türkçe"),
+                                        ("de-DE", "Deutsch"),
+                                    ] {
+                                        let sel = self.settings.preferred_language == code;
+                                        if pill_chip(ui, name, p, sel).clicked() && !sel {
+                                            self.settings.preferred_language = code.to_string();
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            });
+                        }
 
+                        SettingsTab::Appearance => {
+                            ui.label(RichText::new("Appearance").size(22.0).strong().color(p.text));
+                            ui.label(RichText::new("Customize Aether's Precision Carbon theme, sidebar behavior, toolbar, and typography.").size(12.5).color(p.text_muted));
+                            ui.add_space(16.0);
+
+                            section_card(ui, "THEME PRESET", "Instant visual themes applied across all panels and internal pages.", &mut |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    for &preset in ThemePreset::all() {
+                                        changed |= ui.selectable_value(&mut self.settings.theme, preset, preset.name()).changed();
+                                    }
+                                });
+                            });
+
+                            section_card(ui, "TABS, SIDEBAR & TOOLBAR", "Control tab layout, sliding rail animations, and top-bar elements.", &mut |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Tab Bar Position:").strong());
+                                    changed |= ui.selectable_value(&mut self.settings.tab_position, TabPosition::Left, "Left Sidebar").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.tab_position, TabPosition::Top, "Top Bar").changed();
+                                });
+                                ui.add_space(8.0);
+                                changed |= ui.checkbox(&mut self.settings.sidebar_auto_collapse, "Compact 52px favicon sidebar (auto-expands on hover without resizing websites)").changed();
+                                ui.add_space(6.0);
+                                changed |= ui.checkbox(&mut self.settings.show_address_bar, "Always show unified Address Bar (Ctrl+Shift+B)").changed();
+                                ui.add_space(6.0);
+                                changed |= ui.checkbox(&mut self.settings.show_extensions_bar, "Show Extensions Bar to the right of the search bar").changed();
+                            });
+
+                            section_card(ui, "ZOOM & TYPOGRAPHY", "Default page zoom level, base font size, and scrolling feel.", &mut |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Default Page Zoom:").strong());
+                                    changed |= ui.add(egui::Slider::new(&mut self.settings.default_zoom_percent, 75..=150).suffix("%")).changed();
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Base Font Size:").strong());
+                                    changed |= ui.add(egui::Slider::new(&mut self.settings.default_font_size, 12..=20).suffix("px")).changed();
+                                });
+                                ui.add_space(6.0);
+                                changed |= ui.checkbox(&mut self.settings.smooth_scrolling, "Enable smooth scrolling").changed();
+                            });
+                        }
+
+                        SettingsTab::Privacy => {
+                            ui.label(RichText::new("Privacy & Security").size(22.0).strong().color(p.text));
+                            ui.label(RichText::new("3-layer ad & tracker blocking, encrypted DNS, cookie controls, and browsing data.").size(12.5).color(p.text_muted));
+                            ui.add_space(16.0);
+
+                            section_card(ui, "3-LAYER AD & TRACKER SHIELD", "Protects both WebView2 and Custom Rust Engine tabs (navigation, requests, cosmetic CSS & YouTube auto-skip).", &mut |ui| {
+                                changed |= ui.checkbox(
+                                    &mut self.settings.adblock_enabled,
+                                    format!(
+                                        "Enable Built-in Ad & Tracker Blocker ({} filter rules • {} blocked this session)",
+                                        self.adblocker.rule_count(),
+                                        self.total_blocked
+                                    ),
+                                ).changed();
+                                ui.add_space(6.0);
+                                changed |= ui.checkbox(&mut self.settings.block_third_party_cookies, "Block third-party tracking cookies by default").changed();
+                                ui.add_space(6.0);
+                                changed |= ui.checkbox(&mut self.settings.send_do_not_track, "Send 'Do Not Track' (DNT) header with browsing traffic").changed();
+                                ui.add_space(6.0);
+                                changed |= ui.checkbox(&mut self.settings.https_only_mode, "HTTPS-Only Mode (always upgrade connections to HTTPS when available)").changed();
+                            });
+
+                            section_card(ui, "ENCRYPTED DNS (DNS-OVER-HTTPS)", "Prevent ISP snooping on domain lookups.", &mut |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("DoH Provider:").strong());
+                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Off, "System Default").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Cloudflare, "Cloudflare (1.1.1.1)").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Quad9, "Quad9 (9.9.9.9)").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Google, "Google (8.8.8.8)").changed();
+                                });
+                            });
+
+                            section_card(ui, "CLEAR BROWSING DATA", "Permanently remove local history or download records from this profile.", &mut |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    if pill_chip(ui, "Clear Browsing History", p, false).clicked() {
+                                        clear_history_now = true;
+                                    }
+                                    if pill_chip(ui, "Clear Download History", p, false).clicked() {
+                                        clear_downloads_now = true;
+                                    }
+                                });
+                            });
+                        }
+
+                        SettingsTab::Performance => {
+                            ui.label(RichText::new("Performance & Engine").size(22.0).strong().color(p.text));
+                            ui.label(RichText::new("Dual-mode rendering engine, aggressive RAM savings, and DirectX 12 hardware settings.").size(12.5).color(p.text_muted));
+                            ui.add_space(16.0);
+
+                            section_card(ui, "RENDERING ENGINE (DUAL-MODE)", "Switch between full-compatibility WebView2 and Aether's ultra-light pure-Rust engine.", &mut |ui| {
+                                changed |= ui.checkbox(&mut self.settings.default_engine_webview2, "Use WebView2 as the default rendering engine (switch any tab to Rust anytime)").changed();
+                                ui.add_space(6.0);
+                                changed |= ui.checkbox(&mut self.settings.auto_webview2, "Auto-activate WebView2 for YouTube, Gmail, Discord, GitHub, Figma & heavy web apps").changed();
+                            });
+
+                            section_card(ui, "MEMORY SAVER & RAM CONTROL", "Automatically hibernate inactive tabs and reclaim Windows working-set RAM.", &mut |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Auto-Hibernate Inactive Tabs After:").strong());
+                                    changed |= ui.add(egui::Slider::new(&mut self.settings.auto_hibernate_minutes, 5..=60).suffix(" min")).changed();
+                                });
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Open tabs: {}  •  Live WebView2 instances: {} (max 2, 30s auto-evict)",
+                                            self.tabs.len(),
+                                            self.webview_host.live_count()
+                                        ))
+                                        .size(12.0)
+                                        .color(p.text_muted),
+                                    );
+                                });
+                                ui.add_space(8.0);
+                                if pill_chip(ui, "Free RAM Now (Hibernate Tabs & Trim Memory)", p, true).clicked() {
+                                    free_ram_now = true;
+                                }
+                            });
+
+                            section_card(ui, "GRAPHICS & HARDWARE", "DirectX 12 low-power GPU configuration.", &mut |ui| {
+                                ui.label(RichText::new("GPU Backend: DirectX 12 (LowPower • MemoryUsage • Validation Off)").size(12.5).color(p.text));
+                                ui.label(RichText::new("Networking: Native Windows Schannel TLS • IPv4 Bound • 90s HTTP Cache").size(12.0).color(p.text_muted));
+                            });
+                        }
+
+                        SettingsTab::AiMcp => {
+                            ui.label(RichText::new("AI & Universal MCP").size(22.0).strong().color(p.text));
+                            ui.label(RichText::new("Configure built-in Gemini AI and connect Claude Code, Codex CLI, Cursor, Windsurf, or Antigravity.").size(12.5).color(p.text_muted));
+                            ui.add_space(16.0);
+
+                            section_card(ui, "BUILT-IN GEMINI AI SIDEBAR", "Summarize or ask questions about any open webpage using your Gemini API key.", &mut |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("Gemini API Key:").strong());
-                                    changed |= ui
-                                        .add(
-                                            TextEdit::singleline(&mut self.settings.gemini_api_key)
-                                                .password(true)
-                                                .desired_width(320.0)
-                                                .hint_text("Paste key from Google AI Studio (or use GEMINI_API_KEY)"),
-                                        )
-                                        .changed();
+                                    changed |= ui.add(
+                                        TextEdit::singleline(&mut self.settings.gemini_api_key)
+                                            .password(true)
+                                            .desired_width(340.0)
+                                            .hint_text("Paste key from Google AI Studio (or set GEMINI_API_KEY)"),
+                                    ).changed();
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Model:").strong());
+                                    for m in ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"] {
+                                        let sel = self.settings.gemini_model == m;
+                                        if pill_chip(ui, m, p, sel).clicked() && !sel {
+                                            self.settings.gemini_model = m.to_string();
+                                            changed = true;
+                                        }
+                                    }
                                 });
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Gemini Model:").strong());
-                                    changed |= ui
-                                        .add(TextEdit::singleline(&mut self.settings.gemini_model).desired_width(220.0))
-                                        .changed();
+                                    ui.label(RichText::new("Custom Model ID:").size(12.0).color(p.text_muted));
+                                    changed |= ui.add(TextEdit::singleline(&mut self.settings.gemini_model).desired_width(220.0)).changed();
                                 });
-                                ui.add_space(10.0);
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Antigravity Local MCP Server: http://127.0.0.1:{}/mcp  ({})",
-                                        self.mcp_handle.port,
-                                        if self.mcp_handle.running { "Running" } else { "Stopped" }
-                                    ))
-                                    .size(12.5)
-                                    .color(p.success),
-                                );
                             });
 
-                        ui.add_space(14.0);
+                            section_card(ui, "UNIVERSAL MCP SERVER (HTTP + STDIO)", "Allow any MCP-compatible AI agent to inspect tabs, read pages, and control Aether.", &mut |ui| {
+                                ui.horizontal(|ui| {
+                                    changed |= ui.checkbox(&mut self.settings.mcp_enabled, "Enable Local MCP Control Server").changed();
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "● {} on 127.0.0.1:{}",
+                                            if self.mcp_handle.running { "Running" } else { "Stopped" },
+                                            self.mcp_handle.port
+                                        ))
+                                        .size(12.0)
+                                        .color(if self.mcp_handle.running { p.success } else { p.text_muted }),
+                                    );
+                                });
+                                ui.add_space(8.0);
+                                let port = self.mcp_handle.port;
+                                let exe_path = std::env::current_exe()
+                                    .map(|pb| pb.to_string_lossy().to_string())
+                                    .unwrap_or_else(|_| "aether.exe".to_string());
+                                let claude_cmd = format!("claude mcp add --transport http aether http://127.0.0.1:{port}/mcp");
+                                let codex_cmd = format!("codex mcp add aether -- \"{exe_path}\" --mcp-stdio");
+                                let json_cfg = format!(
+                                    "{{\n  \"mcpServers\": {{\n    \"aether\": {{\n      \"command\": \"{}\",\n      \"args\": [\"--mcp-stdio\"]\n    }}\n  }}\n}}",
+                                    exe_path.replace('\\', "\\\\")
+                                );
+                                for (label, cmd) in [
+                                    ("Copy Claude Code (HTTP)", claude_cmd),
+                                    ("Copy Codex CLI (Stdio)", codex_cmd),
+                                    ("Copy Cursor / Claude Desktop JSON", json_cfg),
+                                ] {
+                                    if pill_chip(ui, label, p, false).clicked() {
+                                        ctx.copy_text(cmd);
+                                        copied_toast = Some(format!("Copied: {label}"));
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                            });
+                        }
 
-                        // Card 3: Encrypted Google Drive Sync & Profiles
-                        Frame::new()
-                            .fill(p.surface)
-                            .stroke(Stroke::new(1.0_f32, p.border))
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(Margin::same(20))
-                            .show(ui, |ui| {
-                                ui.set_max_width(660.0);
-                                ui.label(RichText::new("GOOGLE DRIVE ENCRYPTED SYNC & PROFILES").size(11.0).strong().color(p.success));
-                                ui.add_space(10.0);
+                        SettingsTab::SyncProfiles => {
+                            ui.label(RichText::new("Sync & Profiles").size(22.0).strong().color(p.text));
+                            ui.label(RichText::new("Switch isolated browser profiles, sync encrypted data via Google Drive, and manage your password vault.").size(12.5).color(p.text_muted));
+                            ui.add_space(16.0);
 
+                            section_card(ui, "BROWSER PROFILES", "Each profile keeps its own isolated SQLite history, bookmarks, notes, and vault.", &mut |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    let current = self
+                                        .storage
+                                        .as_ref()
+                                        .map(|s| s.profile_name.clone())
+                                        .unwrap_or_else(|| "Default".into());
+                                    for prof in Storage::list_profiles() {
+                                        let is_cur = prof.eq_ignore_ascii_case(&current);
+                                        if pill_chip(ui, &prof, p, is_cur).clicked() && !is_cur {
+                                            switch_to_profile = Some(prof);
+                                        }
+                                    }
+                                    ui.add(TextEdit::singleline(&mut self.new_profile_name).hint_text("New profile…").desired_width(130.0));
+                                    if pill_chip(ui, "+ Create", p, false).clicked() && !self.new_profile_name.trim().is_empty() {
+                                        let name = std::mem::take(&mut self.new_profile_name);
+                                        switch_to_profile = Some(name);
+                                    }
+                                });
+                            });
+
+                            section_card(ui, "GOOGLE DRIVE AES-256-GCM ENCRYPTED SYNC", "Zero-knowledge encrypted export/import of bookmarks, notes, and workspaces.", &mut |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("Sync Folder:").strong());
-                                    changed |= ui
-                                        .add(TextEdit::singleline(&mut self.settings.sync_folder).desired_width(340.0))
-                                        .changed();
+                                    changed |= ui.add(TextEdit::singleline(&mut self.settings.sync_folder).desired_width(360.0)).changed();
                                 });
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Sync Passphrase:").strong());
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Passphrase:").strong());
                                     ui.add(
                                         TextEdit::singleline(&mut self.sync_passphrase)
                                             .password(true)
@@ -5083,107 +5519,129 @@ if ($h -ne [IntPtr]::Zero) {{
                                         }
                                     }
                                 });
-
-                                ui.add_space(12.0);
-                                ui.separator();
-                                ui.add_space(8.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new("Profiles:").strong());
-                                    let current = self
-                                        .storage
-                                        .as_ref()
-                                        .map(|s| s.profile_name.clone())
-                                        .unwrap_or_else(|| "Default".into());
-                                    for prof in Storage::list_profiles() {
-                                        let is_cur = prof.eq_ignore_ascii_case(&current);
-                                        if pill_chip(ui, &prof, p, is_cur).clicked() && !is_cur {
-                                            switch_to_profile = Some(prof);
-                                        }
-                                    }
-                                    ui.add(TextEdit::singleline(&mut self.new_profile_name).hint_text("New profile…").desired_width(120.0));
-                                    if pill_chip(ui, "+ Create", p, false).clicked() && !self.new_profile_name.trim().is_empty() {
-                                        let name = std::mem::take(&mut self.new_profile_name);
-                                        switch_to_profile = Some(name);
-                                    }
-                                });
                             });
 
-                        ui.add_space(14.0);
+                            section_card(ui, "BITWARDEN PASSWORD VAULT", "Import Bitwarden CSV exports and view saved logins locally.", &mut |ui| {
+                                if pill_chip(ui, "Open Password Vault Sidebar →", p, false).clicked() {
+                                    open_vault_now = true;
+                                }
+                            });
+                        }
 
-                        // Card 4: Privacy & Power Features
-                        Frame::new()
-                            .fill(p.surface)
-                            .stroke(Stroke::new(1.0_f32, p.border))
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(Margin::same(20))
-                            .show(ui, |ui| {
-                                ui.set_max_width(660.0);
-                                ui.label(RichText::new("PRIVACY & POWER FEATURES").size(11.0).strong().color(p.accent));
+                        SettingsTab::ShortcutsAbout => {
+                            ui.label(RichText::new("Shortcuts & About").size(22.0).strong().color(p.text));
+                            ui.label(RichText::new("Keyboard navigation, shortcut reference, version details, and reset controls.").size(12.5).color(p.text_muted));
+                            ui.add_space(16.0);
+
+                            section_card(ui, "KEYBOARD SHORTCUTS", "Built for fast, keyboard-first browsing.", &mut |ui| {
+                                changed |= ui.checkbox(
+                                    &mut self.settings.vim_navigation,
+                                    "Enable Vim-style keyboard navigation (j/k scroll, Shift+H/L back/fwd, / focus URL)",
+                                ).changed();
                                 ui.add_space(10.0);
-
-                                changed |= ui
-                                    .checkbox(
-                                        &mut self.settings.adblock_enabled,
-                                        format!(
-                                            "Native Ad & Tracker Blocker ({} rules • {} blocked)",
-                                            self.adblocker.rule_count(),
-                                            self.total_blocked
-                                        ),
-                                    )
-                                    .changed();
-                                changed |= ui
-                                    .checkbox(&mut self.settings.block_third_party_cookies, "Block Third-Party Cookies by Default")
-                                    .changed();
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("DNS-over-HTTPS (DoH):").strong());
-                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Off, "System").changed();
-                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Cloudflare, "Cloudflare").changed();
-                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Quad9, "Quad9").changed();
-                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Google, "Google").changed();
-                                });
-                                ui.add_space(6.0);
-                                changed |= ui
-                                    .checkbox(
-                                        &mut self.settings.default_engine_webview2,
-                                        "Use ⚡ WebView2 as default engine (switch any tab to 🦀 Rust anytime)",
-                                    )
-                                    .changed();
-                                ui.add_space(6.0);
-                                changed |= ui
-                                    .checkbox(
-                                        &mut self.settings.sidebar_auto_collapse,
-                                        "Compact favicon left sidebar (auto-expands on hover)",
-                                    )
-                                    .changed();
-                                ui.add_space(6.0);
-                                changed |= ui
-                                    .checkbox(
-                                        &mut self.settings.auto_webview2,
-                                        "Auto-use WebView2 Mode for YouTube, Gmail, Discord, GitHub & heavy web apps",
-                                    )
-                                    .changed();
-                                ui.add_space(6.0);
-                                changed |= ui
-                                    .checkbox(
-                                        &mut self.settings.vim_navigation,
-                                        "Vim-style keyboard navigation (j/k scroll, Shift+H/L back/fwd, / focus URL)",
-                                    )
-                                    .changed();
+                                for (keys, desc) in [
+                                    ("Ctrl + L", "Focus address bar & select URL"),
+                                    ("Ctrl + K", "Open Command Palette"),
+                                    ("Ctrl + T / Ctrl + W", "Open new tab / Close active tab"),
+                                    ("Ctrl + Shift + N", "Open Private (Incognito) tab"),
+                                    ("Ctrl + \\", "Toggle Split-Screen side-by-side view"),
+                                    ("F12 / Ctrl + Shift + I", "Toggle DevTools (DOM, Console, Network, JSON)"),
+                                    ("Alt + R", "Toggle Reader Mode"),
+                                    ("Ctrl + Shift + S", "Capture Window Screenshot to Pictures\\Aether\\"),
+                                    ("Ctrl + H / B / J", "Open History / Bookmarks / Downloads"),
+                                ] {
+                                    ui.horizontal(|ui| {
+                                        Frame::new()
+                                            .fill(p.sidebar_bg)
+                                            .stroke(Stroke::new(1.0_f32, p.border))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(7, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(RichText::new(keys).font(FontId::monospace(11.0)).color(p.text));
+                                            });
+                                        ui.add_space(8.0);
+                                        ui.label(RichText::new(desc).size(12.5).color(p.text_muted));
+                                    });
+                                    ui.add_space(4.0);
+                                }
                             });
 
-                        if changed {
-                            self.persist_settings(ctx);
+                            section_card(ui, "ABOUT AETHER BROWSER", "Pure-Rust desktop browser for Windows.", &mut |ui| {
+                                ui.horizontal(|ui| {
+                                    if let Some(tex) = &self.app_logo_tex {
+                                        ui.image((tex.id(), Vec2::new(40.0, 40.0)));
+                                        ui.add_space(8.0);
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("Aether Browser v{}", env!("CARGO_PKG_VERSION")))
+                                                .strong()
+                                                .size(15.0)
+                                                .color(p.text),
+                                        );
+                                        ui.label(
+                                            RichText::new("10-Crate Rust Workspace • DirectX 12 • WebView2 Dual-Mode • Universal MCP")
+                                                .size(12.0)
+                                                .color(p.text_muted),
+                                        );
+                                    });
+                                });
+                                ui.add_space(12.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if pill_chip(ui, "Check GitHub Releases", p, true).clicked() {
+                                        *nav = Some("https://github.com/FaridBairamli/aether-browser/releases".to_string());
+                                    }
+                                    if pill_chip(ui, "Reset All Settings to Defaults", p, false).clicked() {
+                                        reset_defaults_now = true;
+                                    }
+                                });
+                            });
                         }
-                        if let Some(prof) = switch_to_profile {
-                            self.switch_profile(&prof, ctx);
-                        }
-                    });
+                    }
                 });
-            }
-            _ => {}
-        }
+            });
 
-        nav
+        if let Some(msg) = copied_toast {
+            self.show_toast(msg);
+        }
+        if free_ram_now {
+            self.hibernate_inactive_tabs();
+            let keep_id = self.tabs.get(self.active_tab).map(|t| t.id);
+            let evicted = self.webview_host.suspend_inactive(keep_id);
+            trim_windows_working_set();
+            self.show_toast(format!("Freed RAM (hibernated tabs & evicted {evicted} background views)"));
+        }
+        if clear_history_now {
+            if let Some(store) = &self.storage {
+                let _ = store.clear_history();
+            }
+            self.show_toast("Cleared browsing history");
+        }
+        if clear_downloads_now {
+            if let Some(store) = &self.storage {
+                let _ = store.clear_downloads();
+            }
+            self.show_toast("Cleared download history");
+        }
+        if open_vault_now {
+            self.right_panel.open = true;
+            self.right_panel.active_tab = RightPanelTab::Vault;
+        }
+        if reset_defaults_now {
+            let keep_key = self.settings.gemini_api_key.clone();
+            let keep_profile = self.settings.active_profile.clone();
+            self.settings = BrowserSettings::default();
+            self.settings.gemini_api_key = keep_key;
+            self.settings.active_profile = keep_profile;
+            changed = true;
+            self.show_toast("Reset settings to defaults");
+        }
+        if changed {
+            self.persist_settings(ctx);
+        }
+        if let Some(prof) = switch_to_profile {
+            self.switch_profile(&prof, ctx);
+        }
     }
 }
 
