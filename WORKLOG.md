@@ -151,3 +151,11 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   4. Bumped workspace & installer version to **`0.4.0`**, preserved `dist/Aether-0.3.0-win64/`, packaged `dist/Aether-0.4.0-win64/` (`17.92 MB` exe) and `dist/Aether-0.4.0-win64.zip` (`8.09 MB`), tagged `v0.3.0` + `v0.4.0`, and published GitHub Release `v0.4.0`.
 * **Where:** `assets/aether.png`, `assets/aether.ico`, `Cargo.toml`, `crates/browser-app/Cargo.toml`, `crates/browser-app/build.rs`, `crates/browser-app/src/theme.rs`, `crates/browser-app/src/panels.rs`, `crates/browser-app/src/main.rs`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
 * **Why:** User provided the official Aether logo, reported `□` missing-glyph boxes in search suggestions & Gemini chip, and requested versioned releases preserving older versions. Visually verified live (`PID 12352`, `1360x860`).
+
+### [2026-12-17 11:20] Sidebar Layout Ergonomics (New Tab Below Tabs, Workspaces at Bottom)
+* **What:**
+  1. Moved the `+ New Tab (Ctrl+T)` button directly below the last open tab inside the scrollable tab list.
+  2. Moved the Workspaces strip (`Personal`, `Work`, `+`) to the bottom of the expanded sidebar, right above the bottom quick dock.
+  3. Replaced the 3 missing-glyph `□` icons in the bottom dock (`❖`, `✎`, `⬒`) with crisp Segoe-safe icons (`↓`, `P`, `N`, `≡`), and added real favicon rendering to Pinned Tabs as well.
+* **Where:** `crates/browser-app/src/main.rs`, `dist/Aether-0.4.0-win64/aether.exe`.
+* **Why:** User annotated a sidebar layout sketch requesting `+ New Tab` below open tabs and `Personal`/`Work` workspaces docked at the bottom.

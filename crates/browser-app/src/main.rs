@@ -2799,93 +2799,213 @@ if ($h -ne [IntPtr]::Zero) {{
         let p = self.palette();
         let mut select_idx = None;
         let mut close_idx = None;
+        let mut open_new_tab_clicked = false;
+        let mut switch_ws: Option<String> = None;
 
-                // Full Expanded Sidebar (Workspaces + Full Tab Names + Dock)
-                let mut switch_ws: Option<String> = None;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                    for ws in &self.workspaces {
-                        let is_active = ws.id == self.active_workspace_id;
-                        let ws_color = Color32::from_rgb(ws.color_rgb[0], ws.color_rgb[1], ws.color_rgb[2]);
-                        let fill = if is_active {
-                            Color32::from_rgba_unmultiplied(ws_color.r(), ws_color.g(), ws_color.b(), 44)
-                        } else {
-                            p.surface
-                        };
-                        let stroke = if is_active {
-                            Stroke::new(1.0_f32, ws_color)
-                        } else {
-                            Stroke::new(1.0_f32, p.border)
-                        };
-                        Frame::new()
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(Margin::symmetric(8, 3))
-                            .show(ui, |ui| {
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(&ws.name)
-                                                .size(11.5)
-                                                .color(if is_active { p.text } else { p.text_muted }),
-                                        )
-                                        .sense(Sense::click()),
-                                    )
-                                    .clicked()
-                                {
-                                    switch_ws = Some(ws.id.clone());
-                                }
-                            });
-                    }
-                    if icon_button(ui, "+", 13.0, p, self.adding_workspace, "New Workspace").clicked() {
-                        self.adding_workspace = !self.adding_workspace;
-                    }
-                });
+        let pinned_indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.pinned && t.workspace_id == self.active_workspace_id)
+            .map(|(i, _)| i)
+            .collect();
 
-                if self.adding_workspace {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let resp = ui.add(
-                            TextEdit::singleline(&mut self.new_workspace_name)
-                                .hint_text("Workspace name…")
-                                .desired_width(140.0),
-                        );
-                        if (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                            || pill_chip(ui, "Add", p, true).clicked()
-                        {
-                            let name = self.new_workspace_name.trim().to_string();
-                            if !name.is_empty() {
-                                let id = format!("ws_{}", self.workspaces.len() + 1);
-                                let colors = [[14, 165, 233], [249, 115, 22], [236, 72, 153], [168, 85, 247]];
-                                let rgb = colors[self.workspaces.len() % colors.len()];
-                                self.workspaces.push(Workspace {
-                                    id: id.clone(),
-                                    name,
-                                    color_rgb: rgb,
-                                });
-                                self.new_workspace_name.clear();
-                                self.adding_workspace = false;
-                                switch_ws = Some(id);
-                            }
+        if !pinned_indices.is_empty() {
+            ui.label(RichText::new("PINNED").size(10.0).strong().color(p.text_muted));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for idx in pinned_indices {
+                    let tab = &self.tabs[idx];
+                    let active = idx == self.active_tab;
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 34.0), Sense::click());
+                    let fill = if active { p.surface_active } else if resp.hovered() { p.surface_hover } else { p.surface };
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+                    if active {
+                        ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5_f32, p.accent), StrokeKind::Inside);
+                    }
+                    let domain = domain_from_url(&tab.url);
+                    if !tab.url.starts_with("aether://") {
+                        if let Some(tex) = self.favicons.get(&domain) {
+                            let img_rect = Rect::from_center_size(rect.center(), Vec2::new(18.0, 18.0));
+                            ui.painter().image(
+                                tex.id(),
+                                img_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        } else {
+                            let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                            ui.painter().circle_filled(rect.center(), 10.0, col);
+                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(11.0), Color32::WHITE);
                         }
-                    });
+                    } else {
+                        let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                        ui.painter().circle_filled(rect.center(), 10.0, col);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(11.0), Color32::WHITE);
+                    }
+                    if resp.clicked() {
+                        select_idx = Some(idx);
+                    }
+                    if resp.secondary_clicked() {
+                        let pos = resp.interact_pointer_pos().unwrap_or(rect.center());
+                        self.tab_context_menu = Some((idx, Pos2::new(pos.x.clamp(12.0, panel_width - 176.0), pos.y)));
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("TABS").size(10.0).strong().color(p.text_muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(egui::Label::new(RichText::new("Sleep").size(10.5).color(p.text_muted)).sense(Sense::click()))
+                    .on_hover_text("Hibernate inactive tabs to free RAM")
+                    .clicked()
+                {
+                    self.hibernate_inactive_tabs();
+                }
+            });
+        });
+        ui.add_space(4.0);
+
+        // Scrollable tab list with "+ New Tab" right below the last open tab
+        ScrollArea::vertical()
+            .id_salt("left_tabs_scroll")
+            .max_height((ui.available_height() - 106.0).max(80.0))
+            .show(ui, |ui| {
+                for (idx, tab) in self.tabs.iter().enumerate() {
+                    if tab.pinned || tab.workspace_id != self.active_workspace_id {
+                        continue;
+                    }
+                    let active = idx == self.active_tab;
+                    let in_split = self.split_tab == Some(idx);
+                    let row_w = ui.available_width();
+                    let (row_rect, row_resp) =
+                        ui.allocate_exact_size(Vec2::new(row_w, 34.0), Sense::click());
+
+                    let close_rect = Rect::from_center_size(
+                        Pos2::new(row_rect.max.x - 16.0, row_rect.center().y),
+                        Vec2::new(20.0, 20.0),
+                    );
+                    let close_hovered = row_resp
+                        .hover_pos()
+                        .map(|pt| close_rect.contains(pt))
+                        .unwrap_or(false);
+
+                    let fill = if active {
+                        p.surface_active
+                    } else if row_resp.hovered() {
+                        p.surface_hover
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(9), fill);
+                    if active || in_split {
+                        let bar_col = if tab.is_private {
+                            p.private_accent
+                        } else if active {
+                            p.accent
+                        } else {
+                            p.success
+                        };
+                        let accent_bar = Rect::from_min_size(
+                            Pos2::new(row_rect.min.x + 2.0, row_rect.min.y + 7.0),
+                            Vec2::new(2.5, row_rect.height() - 14.0),
+                        );
+                        ui.painter().rect_filled(accent_bar, CornerRadius::same(2), bar_col);
+                    }
+
+                    let badge_center = Pos2::new(row_rect.min.x + 20.0, row_rect.center().y);
+                    let domain = domain_from_url(&tab.url);
+                    if !tab.url.starts_with("aether://") {
+                        if let Some(tex) = self.favicons.get(&domain) {
+                            let img_rect = Rect::from_center_size(badge_center, Vec2::new(17.0, 17.0));
+                            ui.painter().image(
+                                tex.id(),
+                                img_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        } else {
+                            let (badge_char, badge_color) =
+                                site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                            ui.painter().circle_filled(badge_center, 9.5, badge_color);
+                            ui.painter().text(
+                                badge_center,
+                                egui::Align2::CENTER_CENTER,
+                                badge_char,
+                                FontId::proportional(10.5),
+                                Color32::WHITE,
+                            );
+                        }
+                    } else {
+                        let (badge_char, badge_color) =
+                            site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                        ui.painter().circle_filled(badge_center, 9.5, badge_color);
+                        ui.painter().text(
+                            badge_center,
+                            egui::Align2::CENTER_CENTER,
+                            badge_char,
+                            FontId::proportional(10.5),
+                            Color32::WHITE,
+                        );
+                    }
+
+                    let prefix = if tab.is_hibernated() { "· " } else { "" };
+                    let title = truncate(&format!("{prefix}{}", tab.title), 19);
+                    ui.painter().text(
+                        Pos2::new(row_rect.min.x + 36.0, row_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        title,
+                        FontId::proportional(13.0),
+                        if active { p.text } else { p.text_muted },
+                    );
+
+                    if row_resp.hovered() || active {
+                        if close_hovered {
+                            ui.painter().rect_filled(close_rect, CornerRadius::same(5), p.border);
+                        }
+                        ui.painter().text(
+                            close_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "×",
+                            FontId::proportional(13.0),
+                            if close_hovered { p.text } else { p.text_muted },
+                        );
+                    }
+
+                    if row_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if row_resp.clicked() {
+                        if close_hovered {
+                            close_idx = Some(idx);
+                        } else {
+                            select_idx = Some(idx);
+                        }
+                    }
+                    if row_resp.secondary_clicked() {
+                        let pos = row_resp.interact_pointer_pos().unwrap_or(row_rect.center());
+                        self.tab_context_menu = Some((
+                            idx,
+                            Pos2::new(pos.x.clamp(12.0, panel_width - 176.0), pos.y),
+                        ));
+                    }
+
+                    ui.add_space(3.0);
                 }
 
-                if let Some(ws_id) = switch_ws {
-                    self.switch_workspace(&ws_id, ctx);
-                }
-
-                ui.add_space(8.0);
-
-                // "+ New Tab" pill button
+                // "+ New Tab" pill placed directly below the last open tab
+                ui.add_space(4.0);
                 let new_tab_rect = ui.allocate_space(Vec2::new(ui.available_width(), 32.0)).1;
                 let nt_resp = ui.interact(new_tab_rect, ui.id().with("sidebar_new_tab"), Sense::click());
                 let nt_bg = if nt_resp.hovered() { p.surface_hover } else { p.surface };
-                ui.painter().rect_filled(new_tab_rect, CornerRadius::same(9), nt_bg);
+                ui.painter().rect_filled(new_tab_rect, CornerRadius::same(8), nt_bg);
                 ui.painter().rect_stroke(
                     new_tab_rect,
-                    CornerRadius::same(9),
+                    CornerRadius::same(8),
                     Stroke::new(1.0_f32, p.border),
                     StrokeKind::Inside,
                 );
@@ -2893,242 +3013,143 @@ if ($h -ne [IntPtr]::Zero) {{
                     Pos2::new(new_tab_rect.min.x + 12.0, new_tab_rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     "+   New Tab",
-                    FontId::proportional(13.0),
+                    FontId::proportional(12.5),
                     p.text,
                 );
                 ui.painter().text(
                     Pos2::new(new_tab_rect.max.x - 10.0, new_tab_rect.center().y),
                     egui::Align2::RIGHT_CENTER,
                     "Ctrl+T",
-                    FontId::proportional(11.0),
+                    FontId::proportional(10.5),
                     p.text_muted,
                 );
                 if nt_resp.hovered() {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if nt_resp.clicked() {
-                    self.open_new_tab("aether://newtab".to_string(), false, ctx);
+                    open_new_tab_clicked = true;
                 }
+            });
 
-                ui.add_space(10.0);
+        if open_new_tab_clicked {
+            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+        }
+        if let Some(i) = select_idx {
+            self.select_tab(i, ctx);
+        }
+        if let Some(i) = close_idx {
+            self.close_tab(i);
+        }
 
-                let pinned_indices: Vec<usize> = self
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| t.pinned && t.workspace_id == self.active_workspace_id)
-                    .map(|(i, _)| i)
-                    .collect();
-
-                if !pinned_indices.is_empty() {
-                    ui.label(RichText::new("PINNED").size(10.0).strong().color(p.text_muted));
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for idx in pinned_indices {
-                            let tab = &self.tabs[idx];
-                            let active = idx == self.active_tab;
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 34.0), Sense::click());
-                            let fill = if active { p.surface_active } else if resp.hovered() { p.surface_hover } else { p.surface };
-                            ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-                            if active {
-                                ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5_f32, p.accent), StrokeKind::Inside);
-                            }
-                            let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                            ui.painter().circle_filled(rect.center(), 10.0, col);
-                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(11.0), Color32::WHITE);
-                            if resp.clicked() {
-                                select_idx = Some(idx);
-                            }
-                            if resp.secondary_clicked() {
-                                let pos = resp.interact_pointer_pos().unwrap_or(rect.center());
-                                self.tab_context_menu = Some((idx, Pos2::new(pos.x.clamp(12.0, panel_width - 176.0), pos.y)));
-                            }
+        // Bottom area: Quick Dock at very bottom, Workspaces strip right above it
+        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+            Frame::new()
+                .fill(p.sidebar_bg)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if icon_button(ui, "🕒", 13.0, p, false, "History (Ctrl+H)").clicked() {
+                            self.open_new_tab("aether://history".to_string(), false, ctx);
+                        }
+                        if icon_button(ui, "★", 13.0, p, false, "Bookmarks (Ctrl+B)").clicked() {
+                            self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
+                        }
+                        if icon_button(ui, "↓", 14.0, p, false, "Downloads (Ctrl+J)").clicked() {
+                            self.open_new_tab("aether://downloads".to_string(), false, ctx);
+                        }
+                        if icon_button(ui, "P", 12.0, p, false, "Plugins & User Scripts").clicked() {
+                            self.open_new_tab("aether://plugins".to_string(), false, ctx);
+                        }
+                        if icon_button(ui, "N", 12.0, p, false, "Notes & Web Clipper").clicked() {
+                            self.right_panel.open = true;
+                            self.right_panel.active_tab = RightPanelTab::Notes;
+                        }
+                        if icon_button(ui, "≡", 14.0, p, false, "Switch to Top Tabs").clicked() {
+                            self.settings.tab_position = TabPosition::Top;
+                            self.persist_settings(ctx);
                         }
                     });
-                    ui.add_space(8.0);
-                }
+                });
 
+            ui.add_space(6.0);
+
+            // Workspaces Strip (Personal, Work, +) docked right above the bottom toolbar
+            if self.adding_workspace {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("TABS").size(10.0).strong().color(p.text_muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(egui::Label::new(RichText::new("💤 Sleep").size(10.5).color(p.text_muted)).sense(Sense::click()))
-                            .on_hover_text("Hibernate inactive tabs to free RAM")
-                            .clicked()
-                        {
-                            self.hibernate_inactive_tabs();
+                    let resp = ui.add(
+                        TextEdit::singleline(&mut self.new_workspace_name)
+                            .hint_text("Workspace name…")
+                            .desired_width(136.0),
+                    );
+                    if (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                        || pill_chip(ui, "Add", p, true).clicked()
+                    {
+                        let name = self.new_workspace_name.trim().to_string();
+                        if !name.is_empty() {
+                            let id = format!("ws_{}", self.workspaces.len() + 1);
+                            let colors = [[14, 165, 233], [249, 115, 22], [236, 72, 153], [168, 85, 247]];
+                            let rgb = colors[self.workspaces.len() % colors.len()];
+                            self.workspaces.push(Workspace {
+                                id: id.clone(),
+                                name,
+                                color_rgb: rgb,
+                            });
+                            self.new_workspace_name.clear();
+                            self.adding_workspace = false;
+                            switch_ws = Some(id);
                         }
-                    });
+                    }
                 });
                 ui.add_space(4.0);
+            }
 
-                ScrollArea::vertical()
-                    .id_salt("left_tabs_scroll")
-                    .max_height((ui.available_height() - 68.0).max(80.0))
-                    .show(ui, |ui| {
-                        for (idx, tab) in self.tabs.iter().enumerate() {
-                            if tab.pinned || tab.workspace_id != self.active_workspace_id {
-                                continue;
-                            }
-                            let active = idx == self.active_tab;
-                            let in_split = self.split_tab == Some(idx);
-                            let row_w = ui.available_width();
-                            let (row_rect, row_resp) =
-                                ui.allocate_exact_size(Vec2::new(row_w, 34.0), Sense::click());
-
-                            let close_rect = Rect::from_center_size(
-                                Pos2::new(row_rect.max.x - 16.0, row_rect.center().y),
-                                Vec2::new(20.0, 20.0),
-                            );
-                            let close_hovered = row_resp
-                                .hover_pos()
-                                .map(|pt| close_rect.contains(pt))
-                                .unwrap_or(false);
-
-                            let fill = if active {
-                                p.surface_active
-                            } else if row_resp.hovered() {
-                                p.surface_hover
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-
-                            ui.painter().rect_filled(row_rect, CornerRadius::same(9), fill);
-                            if active || in_split {
-                                let bar_col = if tab.is_private {
-                                    p.private_accent
-                                } else if active {
-                                    p.accent
-                                } else {
-                                    p.success
-                                };
-                                let accent_bar = Rect::from_min_size(
-                                    Pos2::new(row_rect.min.x + 2.0, row_rect.min.y + 7.0),
-                                    Vec2::new(3.0, row_rect.height() - 14.0),
-                                );
-                                ui.painter().rect_filled(accent_bar, CornerRadius::same(2), bar_col);
-                            }
-
-                            let badge_center = Pos2::new(row_rect.min.x + 20.0, row_rect.center().y);
-                            let domain = domain_from_url(&tab.url);
-                            if !tab.url.starts_with("aether://") {
-                                if let Some(tex) = self.favicons.get(&domain) {
-                                    let img_rect = Rect::from_center_size(badge_center, Vec2::new(17.0, 17.0));
-                                    ui.painter().image(
-                                        tex.id(),
-                                        img_rect,
-                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                        Color32::WHITE,
-                                    );
-                                } else {
-                                    let (badge_char, badge_color) =
-                                        site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                                    ui.painter().circle_filled(badge_center, 9.5, badge_color);
-                                    ui.painter().text(
-                                        badge_center,
-                                        egui::Align2::CENTER_CENTER,
-                                        badge_char,
-                                        FontId::proportional(10.5),
-                                        Color32::WHITE,
-                                    );
-                                }
-                            } else {
-                                let (badge_char, badge_color) =
-                                    site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                                ui.painter().circle_filled(badge_center, 9.5, badge_color);
-                                ui.painter().text(
-                                    badge_center,
-                                    egui::Align2::CENTER_CENTER,
-                                    badge_char,
-                                    FontId::proportional(10.5),
-                                    Color32::WHITE,
-                                );
-                            }
-
-                            let prefix = if tab.is_hibernated() { "💤 " } else { "" };
-                            let title = truncate(&format!("{prefix}{}", tab.title), 19);
-                            ui.painter().text(
-                                Pos2::new(row_rect.min.x + 36.0, row_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                title,
-                                FontId::proportional(13.0),
-                                if active { p.text } else { p.text_muted },
-                            );
-
-                            if row_resp.hovered() || active {
-                                if close_hovered {
-                                    ui.painter().rect_filled(close_rect, CornerRadius::same(5), p.border);
-                                }
-                                ui.painter().text(
-                                    close_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "×",
-                                    FontId::proportional(13.0),
-                                    if close_hovered { p.text } else { p.text_muted },
-                                );
-                            }
-
-                            if row_resp.hovered() {
-                                ctx.set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            if row_resp.clicked() {
-                                if close_hovered {
-                                    close_idx = Some(idx);
-                                } else {
-                                    select_idx = Some(idx);
-                                }
-                            }
-                            if row_resp.secondary_clicked() {
-                                let pos = row_resp.interact_pointer_pos().unwrap_or(row_rect.center());
-                                self.tab_context_menu = Some((
-                                    idx,
-                                    Pos2::new(pos.x.clamp(12.0, panel_width - 176.0), pos.y),
-                                ));
-                            }
-
-                            ui.add_space(3.0);
-                        }
-                    });
-
-                if let Some(i) = select_idx {
-                    self.select_tab(i, ctx);
-                }
-                if let Some(i) = close_idx {
-                    self.close_tab(i);
-                }
-
-                // Bottom quick dock
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                for ws in &self.workspaces {
+                    let is_active = ws.id == self.active_workspace_id;
+                    let ws_color = Color32::from_rgb(ws.color_rgb[0], ws.color_rgb[1], ws.color_rgb[2]);
+                    let fill = if is_active {
+                        Color32::from_rgba_unmultiplied(ws_color.r(), ws_color.g(), ws_color.b(), 44)
+                    } else {
+                        p.surface
+                    };
+                    let stroke = if is_active {
+                        Stroke::new(1.0_f32, ws_color)
+                    } else {
+                        Stroke::new(1.0_f32, p.border)
+                    };
                     Frame::new()
-                        .fill(p.sidebar_bg)
-                        .stroke(Stroke::new(1.0_f32, p.border))
-                        .corner_radius(CornerRadius::same(9))
-                        .inner_margin(Margin::symmetric(6, 4))
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(10, 4))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                if icon_button(ui, "🕒", 13.0, p, false, "History (Ctrl+H)").clicked() {
-                                    self.open_new_tab("aether://history".to_string(), false, ctx);
-                                }
-                                if icon_button(ui, "★", 13.0, p, false, "Bookmarks (Ctrl+B)").clicked() {
-                                    self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
-                                }
-                                if icon_button(ui, "⬇", 13.0, p, false, "Downloads (Ctrl+J)").clicked() {
-                                    self.open_new_tab("aether://downloads".to_string(), false, ctx);
-                                }
-                                if icon_button(ui, "❖", 13.0, p, false, "Plugins & User Scripts").clicked() {
-                                    self.open_new_tab("aether://plugins".to_string(), false, ctx);
-                                }
-                                if icon_button(ui, "✎", 13.0, p, false, "Notes & Web Clipper").clicked() {
-                                    self.right_panel.open = true;
-                                    self.right_panel.active_tab = RightPanelTab::Notes;
-                                }
-                                if icon_button(ui, "⬒", 13.0, p, false, "Switch to Top Tabs").clicked() {
-                                    self.settings.tab_position = TabPosition::Top;
-                                    self.persist_settings(ctx);
-                                }
-                            });
+                            if ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(&ws.name)
+                                            .size(11.5)
+                                            .color(if is_active { p.text } else { p.text_muted }),
+                                    )
+                                    .sense(Sense::click()),
+                                )
+                                .clicked()
+                            {
+                                switch_ws = Some(ws.id.clone());
+                            }
                         });
-                });
+                }
+                if icon_button(ui, "+", 13.5, p, self.adding_workspace, "New Workspace").clicked() {
+                    self.adding_workspace = !self.adding_workspace;
+                }
+            });
+        });
+
+        if let Some(ws_id) = switch_ws {
+            self.switch_workspace(&ws_id, ctx);
+        }
     }
 
     fn render_content(&mut self, ctx: &egui::Context) {
