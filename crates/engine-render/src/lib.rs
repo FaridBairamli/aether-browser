@@ -1,0 +1,346 @@
+use egui::{
+    Color32, ColorImage, CornerRadius, CursorIcon, FontFamily, FontId, Key, Pos2,
+    Rect as EguiRect, Sense, Stroke, StrokeKind, TextEdit, TextureHandle, Ui, Vec2,
+};
+use engine_css::Color;
+use engine_layout::{DisplayCommand, LayoutOutput, Rect};
+use std::collections::HashMap;
+
+#[derive(Debug, Default)]
+pub struct RenderInteraction {
+    pub clicked_link: Option<String>,
+    pub hovered_link: Option<String>,
+    pub form_submit: Option<String>,
+}
+
+pub fn to_color32(c: Color) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+fn to_egui_rect(r: Rect, origin: Pos2) -> EguiRect {
+    EguiRect::from_min_size(
+        Pos2::new(origin.x + r.x, origin.y + r.y),
+        Vec2::new(r.width, r.height),
+    )
+}
+
+/// Decode raw image bytes (PNG/JPEG/WebP/GIF/ICO/BMP) into an egui ColorImage on a worker thread.
+pub fn decode_image_to_color_image(bytes: &[u8]) -> Option<ColorImage> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+/// Paint a laid-out web page with interactive links, inputs, and buttons.
+pub fn paint_page(
+    ui: &mut Ui,
+    layout: &LayoutOutput,
+    textures: &HashMap<String, TextureHandle>,
+    form_values: &mut HashMap<usize, String>,
+    viewport_width: f32,
+) -> RenderInteraction {
+    let desired_size = Vec2::new(
+        viewport_width.max(200.0),
+        layout.content_height.max(ui.available_height()),
+    );
+    let (response, painter) = ui.allocate_painter(desired_size, Sense::click());
+    let origin = response.rect.min;
+    let clip = painter.clip_rect();
+
+    painter.rect_filled(response.rect, CornerRadius::ZERO, to_color32(layout.page_bg));
+
+    let pointer_local = response.hover_pos().map(|p| (p.x - origin.x, p.y - origin.y));
+    let hovered_link =
+        pointer_local.and_then(|(x, y)| layout.hit_test_link(x, y).map(str::to_string));
+
+    if hovered_link.is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let mut form_submit: Option<String> = None;
+
+    // Collect input boxes by form_action so pressing Submit/Enter serializes all fields in that form.
+    let mut form_fields: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    for cmd in &layout.commands {
+        if let DisplayCommand::InputBox {
+            node_id,
+            name,
+            initial_value,
+            form_action,
+            ..
+        } = cmd
+        {
+            form_values
+                .entry(*node_id)
+                .or_insert_with(|| initial_value.clone());
+            form_fields
+                .entry(form_action.clone())
+                .or_default()
+                .push((*node_id, name.clone()));
+        }
+    }
+
+    for cmd in &layout.commands {
+        match cmd {
+            DisplayCommand::SolidRect { rect, color, radius } => {
+                let r = to_egui_rect(*rect, origin);
+                if !r.intersects(clip) {
+                    continue;
+                }
+                painter.rect_filled(
+                    r,
+                    CornerRadius::same((*radius).clamp(0.0, 255.0) as u8),
+                    to_color32(*color),
+                );
+            }
+            DisplayCommand::BorderRect {
+                rect,
+                color,
+                width,
+                radius,
+            } => {
+                let r = to_egui_rect(*rect, origin);
+                if !r.intersects(clip) {
+                    continue;
+                }
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same((*radius).clamp(0.0, 255.0) as u8),
+                    Stroke::new(*width, to_color32(*color)),
+                    StrokeKind::Inside,
+                );
+            }
+            DisplayCommand::HorizontalRule { rect, color } => {
+                let r = to_egui_rect(*rect, origin);
+                if !r.intersects(clip) {
+                    continue;
+                }
+                painter.rect_filled(r, CornerRadius::ZERO, to_color32(*color));
+            }
+            DisplayCommand::TextRun {
+                rect,
+                text,
+                color,
+                font_size,
+                bold,
+                italic: _,
+                mono,
+                underline,
+                href,
+            } => {
+                let r = to_egui_rect(*rect, origin);
+                if !r.intersects(clip) {
+                    continue;
+                }
+                let family = if *mono {
+                    FontFamily::Monospace
+                } else {
+                    FontFamily::Proportional
+                };
+                let font_id = FontId::new(*font_size, family);
+                let is_hovered = href.is_some()
+                    && pointer_local
+                        .map(|(px, py)| rect.contains(px, py))
+                        .unwrap_or(false);
+
+                let paint_color = if is_hovered {
+                    Color32::from_rgb(59, 130, 246)
+                } else {
+                    to_color32(*color)
+                };
+
+                let text_pos = Pos2::new(r.min.x, r.min.y + 1.0);
+                painter.text(
+                    text_pos,
+                    egui::Align2::LEFT_TOP,
+                    text,
+                    font_id.clone(),
+                    paint_color,
+                );
+
+                if *bold {
+                    painter.text(
+                        Pos2::new(text_pos.x + 0.55, text_pos.y),
+                        egui::Align2::LEFT_TOP,
+                        text,
+                        font_id,
+                        paint_color,
+                    );
+                }
+
+                if *underline || is_hovered {
+                    let y = r.min.y + font_size + 2.0;
+                    painter.line_segment(
+                        [Pos2::new(r.min.x, y), Pos2::new(r.max.x, y)],
+                        Stroke::new(1.0_f32, paint_color),
+                    );
+                }
+            }
+            DisplayCommand::ImageBox { rect, src, alt, .. } => {
+                let r = to_egui_rect(*rect, origin);
+                if !r.intersects(clip) {
+                    continue;
+                }
+                if let Some(tex) = textures.get(src) {
+                    painter.image(
+                        tex.id(),
+                        r,
+                        EguiRect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else {
+                    painter.rect_filled(r, CornerRadius::same(6), Color32::from_rgb(241, 245, 249));
+                    painter.rect_stroke(
+                        r,
+                        CornerRadius::same(6),
+                        Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225)),
+                        StrokeKind::Inside,
+                    );
+                    let label = if alt.is_empty() { "Image" } else { alt.as_str() };
+                    painter.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(12.0),
+                        Color32::from_rgb(100, 116, 139),
+                    );
+                }
+            }
+            DisplayCommand::InputBox {
+                rect,
+                node_id,
+                input_type,
+                placeholder,
+                form_action,
+                ..
+            } => {
+                let r = to_egui_rect(*rect, origin);
+                if !r.intersects(clip) {
+                    continue;
+                }
+                painter.rect_filled(r, CornerRadius::same(18), Color32::WHITE);
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same(18),
+                    Stroke::new(1.2_f32, Color32::from_rgb(203, 213, 225)),
+                    StrokeKind::Inside,
+                );
+                let inner = r.shrink2(Vec2::new(12.0, 6.0));
+                let val = form_values.entry(*node_id).or_default();
+                let resp = ui.put(
+                    inner,
+                    TextEdit::singleline(val)
+                        .id(ui.id().with("html_input").with(*node_id))
+                        .frame(false)
+                        .text_color(Color32::from_rgb(15, 23, 42))
+                        .password(input_type == "password")
+                        .font(FontId::proportional(14.0))
+                        .hint_text(placeholder.as_str()),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    form_submit = Some(build_form_url(form_action, &form_fields, form_values));
+                }
+            }
+            DisplayCommand::ButtonBox {
+                rect,
+                label,
+                form_action,
+            } => {
+                let r = to_egui_rect(*rect, origin);
+                if !r.intersects(clip) {
+                    continue;
+                }
+                let resp = ui.interact(
+                    r,
+                    ui.id().with("html_btn").with(label).with(rect.x as i32).with(rect.y as i32),
+                    Sense::click(),
+                );
+                let bg = if resp.hovered() {
+                    Color32::from_rgb(226, 232, 240)
+                } else {
+                    Color32::from_rgb(241, 245, 249)
+                };
+                painter.rect_filled(r, CornerRadius::same(7), bg);
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same(7),
+                    Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225)),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(13.0),
+                    Color32::from_rgb(30, 41, 59),
+                );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    form_submit = Some(build_form_url(form_action, &form_fields, form_values));
+                }
+            }
+        }
+    }
+
+    let clicked_link = if response.clicked() {
+        response.interact_pointer_pos().and_then(|p| {
+            layout
+                .hit_test_link(p.x - origin.x, p.y - origin.y)
+                .map(str::to_string)
+        })
+    } else {
+        None
+    };
+
+    RenderInteraction {
+        clicked_link,
+        hovered_link,
+        form_submit,
+    }
+}
+
+fn build_form_url(
+    action: &str,
+    form_fields: &HashMap<String, Vec<(usize, String)>>,
+    values: &HashMap<usize, String>,
+) -> String {
+    let base = if action.trim().is_empty() {
+        ""
+    } else {
+        action.trim()
+    };
+    let mut pairs = Vec::new();
+    if let Some(fields) = form_fields.get(action) {
+        for (nid, name) in fields {
+            if let Some(v) = values.get(nid) {
+                if !name.is_empty() {
+                    pairs.push(format!("{}={}", encode_param(name), encode_param(v)));
+                }
+            }
+        }
+    }
+    if pairs.is_empty() {
+        base.to_string()
+    } else if base.contains('?') {
+        format!("{base}&{}", pairs.join("&"))
+    } else {
+        format!("{base}?{}", pairs.join("&"))
+    }
+}
+
+fn encode_param(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{:02X}", other)),
+        }
+    }
+    out
+}

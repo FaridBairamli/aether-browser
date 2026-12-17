@@ -1,0 +1,4084 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod panels;
+mod theme;
+mod webview_host;
+
+use browser_ai::{
+    ask_gemini, start_control_server, BrowserSnapshot, ControlServerHandle, LinkSummary,
+    RemoteCommand, TabSummary,
+};
+use browser_plugins::{PluginHost, PluginManifest};
+use browser_storage::sync::{export_encrypted_sync, import_encrypted_sync};
+use browser_storage::{
+    BrowserSettings, DohPref, NewTabMode, SavedSession, SavedTab, SearchEnginePref, Storage,
+    TabPosition, ThemePreset, Workspace,
+};
+use eframe::egui;
+use egui::{
+    Align, Color32, ColorImage, CornerRadius, CursorIcon, FontId, Frame, Key, Layout, Margin, Pos2,
+    Rect, ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    TextureHandle, TextureOptions, Vec2, ViewportCommand,
+};
+use engine_css::{compute_styles, parse_stylesheet, StyledTree};
+use engine_html::{parse_html, Document, NodeKind};
+use engine_js::{matches_url_pattern, ConsoleLevel, JsConsoleEntry, JsRuntime};
+use engine_layout::{layout_document, LayoutOutput};
+use engine_net::{resolve_input, resolve_url, AdBlocker, DohProvider, HttpClient, SearchEngine};
+use engine_render::{decode_image_to_color_image, paint_page};
+use panels::{
+    render_devtools_panel, render_reader_mode, render_right_drawer, AiMessage, DevToolsUiState,
+    NetworkLogEntry, RightPanelAction, RightPanelState, RightPanelTab,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use theme::{
+    apply_theme, domain_from_url, icon_button, icon_button_enabled, install_windows_fonts,
+    pill_chip, site_badge, truncate, window_control_btn, Palette,
+};
+use webview_host::{should_auto_webview, WebViewHost};
+
+fn main() -> eframe::Result<()> {
+    env_logger::init();
+
+    #[cfg(target_os = "windows")]
+    let wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
+        wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(
+            eframe::egui_wgpu::WgpuSetupCreateNew {
+                instance_descriptor: eframe::wgpu::InstanceDescriptor {
+                    backends: eframe::wgpu::Backends::DX12,
+                    flags: eframe::wgpu::InstanceFlags::empty(),
+                    ..Default::default()
+                },
+                power_preference: eframe::wgpu::PowerPreference::LowPower,
+                device_descriptor: Arc::new(|adapter| {
+                    let base_limits = adapter.limits();
+                    eframe::wgpu::DeviceDescriptor {
+                        label: Some("aether-low-ram-device"),
+                        required_features: eframe::wgpu::Features::empty(),
+                        required_limits: eframe::wgpu::Limits::downlevel_webgl2_defaults()
+                            .using_resolution(base_limits),
+                        memory_hints: eframe::wgpu::MemoryHints::MemoryUsage,
+                    }
+                }),
+                ..Default::default()
+            },
+        ),
+        ..Default::default()
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Aether")
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size([800.0, 520.0])
+            .with_decorations(false)
+            .with_transparent(false),
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Aether",
+        native_options,
+        Box::new(|cc| Ok(Box::new(AetherApp::new(cc)))),
+    )
+}
+
+enum WorkerEvent {
+    PageLoaded {
+        tab_id: u64,
+        request_id: u64,
+        final_url: String,
+        title: String,
+        doc: Document,
+        styled: StyledTree,
+        blocked: usize,
+        load_ms: u64,
+        console: Vec<JsConsoleEntry>,
+        network: Vec<NetworkLogEntry>,
+    },
+    PageError {
+        tab_id: u64,
+        request_id: u64,
+        url: String,
+        error: String,
+    },
+    ImageLoaded {
+        tab_id: u64,
+        request_id: u64,
+        src: String,
+        image: ColorImage,
+    },
+    GeminiReply(Result<String, String>),
+    DownloadFinished {
+        url: String,
+        filename: String,
+        save_path: String,
+        bytes: usize,
+        ok: bool,
+    },
+    Suggestions {
+        request_id: u64,
+        items: Vec<String>,
+    },
+    Toast(String),
+}
+
+enum PageState {
+    Internal,
+    Hibernated,
+    Loading(String),
+    Ready {
+        doc: Document,
+        styled: StyledTree,
+        cached_layout: Option<(f32, LayoutOutput)>,
+        textures: HashMap<String, TextureHandle>,
+        form_values: HashMap<usize, String>,
+    },
+    Error {
+        url: String,
+        message: String,
+    },
+}
+
+struct Tab {
+    id: u64,
+    title: String,
+    url: String,
+    pinned: bool,
+    is_private: bool,
+    reader_mode: bool,
+    use_webview2: bool,
+    workspace_id: String,
+    blocked_count: usize,
+    last_load_ms: Option<u64>,
+    history: Vec<String>,
+    history_index: usize,
+    request_id: u64,
+    scroll_offset_y: f32,
+    console_logs: Vec<JsConsoleEntry>,
+    network_logs: Vec<NetworkLogEntry>,
+    state: PageState,
+}
+
+impl Tab {
+    fn new(id: u64, initial_url: String, workspace_id: String, is_private: bool) -> Self {
+        let is_internal = initial_url.starts_with("aether://");
+        let title = internal_title(&initial_url).unwrap_or_else(|| initial_url.clone());
+        let state = if is_internal {
+            PageState::Internal
+        } else {
+            PageState::Loading(initial_url.clone())
+        };
+        Self {
+            id,
+            title,
+            url: initial_url.clone(),
+            pinned: false,
+            is_private,
+            reader_mode: false,
+            use_webview2: false,
+            workspace_id,
+            blocked_count: 0,
+            last_load_ms: None,
+            history: vec![initial_url],
+            history_index: 0,
+            request_id: 0,
+            scroll_offset_y: 0.0,
+            console_logs: Vec::new(),
+            network_logs: Vec::new(),
+            state,
+        }
+    }
+
+    fn can_go_back(&self) -> bool {
+        self.history_index > 0
+    }
+
+    fn can_go_forward(&self) -> bool {
+        self.history_index + 1 < self.history.len()
+    }
+
+    fn is_hibernated(&self) -> bool {
+        matches!(self.state, PageState::Hibernated)
+    }
+
+    fn hibernate(&mut self) {
+        if !self.url.starts_with("aether://") && !self.pinned {
+            self.state = PageState::Hibernated;
+        }
+    }
+
+    fn extracted_text(&self) -> String {
+        match &self.state {
+            PageState::Ready { doc, .. } => doc.text_content(doc.body()),
+            _ => String::new(),
+        }
+    }
+
+    fn extracted_links(&self) -> Vec<LinkSummary> {
+        let mut links = Vec::new();
+        if let PageState::Ready { doc, .. } = &self.state {
+            for node in &doc.nodes {
+                if let NodeKind::Element(el) = &node.kind {
+                    if el.tag == "a" {
+                        if let Some(href) = el.href() {
+                            if let Some(abs) = resolve_url(&self.url, href) {
+                                let text = doc.text_content(node.id).trim().to_string();
+                                if !text.is_empty() {
+                                    links.push(LinkSummary { text, href: abs });
+                                    if links.len() >= 60 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        links
+    }
+}
+
+fn internal_title(url: &str) -> Option<String> {
+    match url {
+        "aether://newtab" => Some("New Tab".to_string()),
+        "aether://history" => Some("History".to_string()),
+        "aether://bookmarks" => Some("Bookmarks".to_string()),
+        "aether://downloads" => Some("Downloads".to_string()),
+        "aether://plugins" => Some("Plugins & Scripts".to_string()),
+        "aether://settings" => Some("Settings".to_string()),
+        _ => None,
+    }
+}
+
+enum CommandAction {
+    SwitchTab(usize),
+    NewTab,
+    NewPrivateTab,
+    ToggleSplitScreen,
+    ToggleDevTools,
+    ToggleGemini,
+    ToggleNotes,
+    ToggleVault,
+    ToggleReaderMode,
+    ToggleEngineMode,
+    TakeScreenshot,
+    HibernateInactive,
+    ToggleAdBlock,
+    ToggleTabPosition,
+    CycleTheme,
+    OpenUrl(String),
+    SwitchWorkspace(String),
+}
+
+struct AetherApp {
+    tabs: Vec<Tab>,
+    active_tab: usize,
+    split_tab: Option<usize>,
+    split_ratio: f32,
+    workspaces: Vec<Workspace>,
+    active_workspace_id: String,
+    new_workspace_name: String,
+    adding_workspace: bool,
+    new_profile_name: String,
+    new_script_name: String,
+    new_script_pattern: String,
+    new_script_code: String,
+    download_url_input: String,
+    sync_passphrase: String,
+    next_tab_id: u64,
+    address_input: String,
+    address_bar_rect: Rect,
+    active_viewport_rect: Rect,
+    webview_host: WebViewHost,
+    suggestions: Vec<String>,
+    last_suggest_query: String,
+    last_typed_at: Option<Instant>,
+    suggest_request_id: u64,
+    show_suggestions: bool,
+    selected_suggestion: Option<usize>,
+    newtab_query: String,
+    history_search: String,
+    focus_address_bar: bool,
+    sidebar_hovered: bool,
+    tab_context_menu: Option<(usize, Pos2)>,
+    hovered_link: Option<String>,
+    show_site_popover: bool,
+    show_command_palette: bool,
+    palette_query: String,
+    palette_selected: usize,
+    total_blocked: usize,
+    devtools: DevToolsUiState,
+    right_panel: RightPanelState,
+    toast: Option<(String, Instant)>,
+    adblocker: AdBlocker,
+    plugin_host: PluginHost,
+    settings: BrowserSettings,
+    storage: Option<Storage>,
+    http: HttpClient,
+    tx: Sender<WorkerEvent>,
+    rx: Receiver<WorkerEvent>,
+    mcp_snapshot: Arc<Mutex<BrowserSnapshot>>,
+    mcp_rx: Receiver<RemoteCommand>,
+    mcp_handle: ControlServerHandle,
+}
+
+impl AetherApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_windows_fonts(&cc.egui_ctx);
+
+        let storage = Storage::open_default().ok();
+        let settings = storage
+            .as_ref()
+            .map(|s| s.load_settings().unwrap_or_default())
+            .unwrap_or_default();
+
+        apply_theme(&cc.egui_ctx, settings.theme);
+
+        let adblocker = AdBlocker::new(settings.adblock_enabled);
+        let http = HttpClient::with_privacy(
+            doh_from_pref(settings.doh_provider),
+            settings.block_third_party_cookies,
+        );
+
+        let (tx, rx) = mpsc::channel();
+        let mcp_snapshot = Arc::new(Mutex::new(BrowserSnapshot::default()));
+        let (mcp_tx, mcp_rx) = mpsc::channel();
+        let wake_ctx = cc.egui_ctx.clone();
+        let mcp_handle = if settings.mcp_enabled {
+            start_control_server(
+                settings.mcp_port,
+                mcp_snapshot.clone(),
+                mcp_tx,
+                Arc::new(move || wake_ctx.request_repaint()),
+            )
+        } else {
+            ControlServerHandle {
+                port: settings.mcp_port,
+                running: false,
+            }
+        };
+
+        let mut app = Self {
+            tabs: Vec::new(),
+            active_tab: 0,
+            split_tab: None,
+            split_ratio: 0.5,
+            workspaces: Workspace::default_list(),
+            active_workspace_id: "personal".to_string(),
+            new_workspace_name: String::new(),
+            adding_workspace: false,
+            new_profile_name: String::new(),
+            new_script_name: String::new(),
+            new_script_pattern: "*".to_string(),
+            new_script_code: "console.log('Hello from custom script on', document.title);".to_string(),
+            download_url_input: String::new(),
+            sync_passphrase: String::new(),
+            next_tab_id: 1,
+            address_input: String::new(),
+            address_bar_rect: Rect::NOTHING,
+            active_viewport_rect: Rect::NOTHING,
+            webview_host: WebViewHost::new(),
+            suggestions: Vec::new(),
+            last_suggest_query: String::new(),
+            last_typed_at: None,
+            suggest_request_id: 0,
+            show_suggestions: false,
+            selected_suggestion: None,
+            newtab_query: String::new(),
+            history_search: String::new(),
+            focus_address_bar: false,
+            sidebar_hovered: false,
+            tab_context_menu: None,
+            hovered_link: None,
+            show_site_popover: false,
+            show_command_palette: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            total_blocked: 0,
+            devtools: DevToolsUiState::default(),
+            right_panel: RightPanelState::default(),
+            toast: None,
+            adblocker,
+            plugin_host: PluginHost::load_default(),
+            settings,
+            storage,
+            http,
+            tx,
+            rx,
+            mcp_snapshot,
+            mcp_rx,
+            mcp_handle,
+        };
+
+        app.restore_session_or_newtab(&cc.egui_ctx);
+        app.update_mcp_snapshot();
+        app
+    }
+
+    fn restore_session_or_newtab(&mut self, ctx: &egui::Context) {
+        self.tabs.clear();
+        self.split_tab = None;
+        let restored = self
+            .storage
+            .as_ref()
+            .and_then(|s| s.load_session().ok().flatten());
+
+        if let Some(session) = restored {
+            if !session.workspaces.is_empty() {
+                self.workspaces = session.workspaces;
+                self.active_workspace_id = session.active_workspace_id;
+            }
+            if !session.tabs.is_empty() {
+                let target_active = session.active_index.min(session.tabs.len().saturating_sub(1));
+                for (i, saved) in session.tabs.into_iter().enumerate() {
+                    let ws = if self.workspaces.iter().any(|w| w.id == saved.workspace_id) {
+                        saved.workspace_id
+                    } else {
+                        self.active_workspace_id.clone()
+                    };
+                    let idx = self.open_tab_internal(saved.url.clone(), ws, false, false);
+                    self.tabs[idx].pinned = saved.pinned;
+                    if !saved.title.is_empty() {
+                        self.tabs[idx].title = saved.title;
+                    }
+                    if !saved.url.starts_with("aether://") {
+                        let use_wv2 = self.settings.default_engine_webview2
+                            || (self.settings.auto_webview2 && should_auto_webview(&saved.url));
+                        self.tabs[idx].use_webview2 = use_wv2;
+                        if i == target_active || saved.pinned {
+                            if use_wv2 {
+                                self.tabs[idx].state = PageState::Internal;
+                            } else {
+                                self.start_fetch(idx, saved.url, ctx);
+                            }
+                        } else {
+                            self.tabs[idx].state = PageState::Hibernated;
+                        }
+                    }
+                }
+                self.active_tab = target_active;
+                self.sync_address_bar();
+                return;
+            }
+        }
+
+        let ws = self.active_workspace_id.clone();
+        self.open_tab_internal("aether://newtab".to_string(), ws, false, true);
+    }
+
+    fn switch_profile(&mut self, profile: &str, ctx: &egui::Context) {
+        self.persist_session();
+        if let Ok(new_store) = Storage::open_profile(profile) {
+            let mut new_settings = new_store.load_settings().unwrap_or_default();
+            new_settings.active_profile = profile.to_string();
+            self.storage = Some(new_store);
+            self.settings = new_settings;
+            self.persist_settings(ctx);
+            self.restore_session_or_newtab(ctx);
+            self.show_toast(format!("Switched to profile: {profile}"));
+        }
+    }
+
+    fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    fn palette(&self) -> Palette {
+        Palette::from_preset(self.settings.theme)
+    }
+
+    fn search_engine(&self) -> SearchEngine {
+        match self.settings.search_engine {
+            SearchEnginePref::Brave => SearchEngine::Brave,
+            SearchEnginePref::Google => SearchEngine::Google,
+        }
+    }
+
+    fn has_gemini_key(&self) -> bool {
+        !self.settings.gemini_api_key.trim().is_empty()
+            || std::env::var("GEMINI_API_KEY")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false)
+    }
+
+    fn open_tab_internal(
+        &mut self,
+        url: String,
+        workspace_id: String,
+        is_private: bool,
+        make_active: bool,
+    ) -> usize {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(Tab::new(id, url, workspace_id, is_private));
+        let idx = self.tabs.len() - 1;
+        if make_active {
+            self.active_tab = idx;
+            self.sync_address_bar();
+        }
+        idx
+    }
+
+    fn open_new_tab(&mut self, url: String, is_private: bool, ctx: &egui::Context) {
+        let ws = self.active_workspace_id.clone();
+        let idx = self.open_tab_internal(url.clone(), ws, is_private, true);
+        if !url.starts_with("aether://") {
+            self.start_fetch(idx, url, ctx);
+        }
+        self.persist_session();
+        self.update_mcp_snapshot();
+    }
+
+    fn select_tab(&mut self, idx: usize, ctx: &egui::Context) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.active_tab = idx;
+        self.active_workspace_id = self.tabs[idx].workspace_id.clone();
+        if self.tabs[idx].is_hibernated() {
+            let url = self.tabs[idx].url.clone();
+            if self.tabs[idx].use_webview2 {
+                self.tabs[idx].state = PageState::Internal;
+                let tid = self.tabs[idx].id;
+                self.webview_host.navigate(tid, &url);
+            } else {
+                self.start_fetch(idx, url, ctx);
+            }
+        }
+        self.sync_address_bar();
+        self.persist_session();
+        self.update_mcp_snapshot();
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if self.split_tab == Some(idx) {
+            self.split_tab = None;
+        } else if let Some(st) = self.split_tab {
+            if idx < st {
+                self.split_tab = Some(st - 1);
+            }
+        }
+
+        if self.tabs.len() <= 1 {
+            let old_id = self.tabs[0].id;
+            self.webview_host.close_tab(old_id);
+            let id = self.next_tab_id;
+            self.next_tab_id += 1;
+            let ws = self.active_workspace_id.clone();
+            self.tabs[0] = Tab::new(id, "aether://newtab".to_string(), ws, false);
+            self.active_tab = 0;
+            self.sync_address_bar();
+            self.persist_session();
+            self.update_mcp_snapshot();
+            return;
+        }
+        let removed_id = self.tabs[idx].id;
+        self.webview_host.close_tab(removed_id);
+        self.tabs.remove(idx);
+        if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        } else if idx < self.active_tab {
+            self.active_tab = self.active_tab.saturating_sub(1);
+        }
+        self.sync_address_bar();
+        self.persist_session();
+        self.update_mcp_snapshot();
+    }
+
+    fn hibernate_inactive_tabs(&mut self) {
+        let active = self.active_tab;
+        let active_id = self.tabs.get(active).map(|t| t.id);
+        let split = self.split_tab;
+        let mut count = 0;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i != active && Some(i) != split && !tab.is_hibernated() && !tab.url.starts_with("aether://") && !tab.pinned {
+                tab.hibernate();
+                self.webview_host.close_tab(tab.id);
+                count += 1;
+            }
+        }
+        let wv_freed = self.webview_host.suspend_inactive(active_id);
+        trim_windows_working_set();
+        self.show_toast(format!(
+            "Freed RAM ({} tabs hibernated, {} WebViews suspended)",
+            count, wv_freed
+        ));
+    }
+
+    fn toggle_split_screen(&mut self, ctx: &egui::Context) {
+        if self.split_tab.is_some() {
+            self.split_tab = None;
+            return;
+        }
+        let candidate = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find(|&(i, t)| i != self.active_tab && t.workspace_id == self.active_workspace_id)
+            .map(|(i, _)| i);
+
+        let right_idx = match candidate {
+            Some(i) => {
+                if self.tabs[i].is_hibernated() {
+                    let url = self.tabs[i].url.clone();
+                    self.start_fetch(i, url, ctx);
+                }
+                i
+            }
+            None => {
+                let ws = self.active_workspace_id.clone();
+                self.open_tab_internal("aether://newtab".to_string(), ws, false, false)
+            }
+        };
+        self.split_tab = Some(right_idx);
+    }
+
+    fn switch_workspace(&mut self, ws_id: &str, ctx: &egui::Context) {
+        self.active_workspace_id = ws_id.to_string();
+        if let Some(pos) = self.tabs.iter().position(|t| t.workspace_id == ws_id) {
+            self.select_tab(pos, ctx);
+        } else {
+            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+        }
+    }
+
+    fn sync_address_bar(&mut self) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if tab.url == "aether://newtab" {
+                self.address_input.clear();
+            } else {
+                self.address_input = tab.url.clone();
+            }
+        }
+    }
+
+    fn navigate_active(&mut self, raw_input: &str, ctx: &egui::Context) {
+        let target = resolve_input(raw_input, self.search_engine());
+        self.navigate_tab(self.active_tab, target, true, ctx);
+    }
+
+    fn navigate_tab(&mut self, idx: usize, url: String, push_history: bool, ctx: &egui::Context) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let mut is_wv2 = false;
+        let mut tab_id = 0;
+        let mut is_priv = false;
+        {
+            let tab = &mut self.tabs[idx];
+            if push_history {
+                tab.history.truncate(tab.history_index + 1);
+                if tab.history.last().map(String::as_str) != Some(url.as_str()) {
+                    tab.history.push(url.clone());
+                    tab.history_index = tab.history.len() - 1;
+                }
+            }
+            tab.url = url.clone();
+            tab.scroll_offset_y = 0.0;
+            if url.starts_with("aether://") {
+                tab.title = internal_title(&url).unwrap_or_else(|| url.clone());
+                tab.state = PageState::Internal;
+                tab.use_webview2 = false;
+                tab.blocked_count = 0;
+                tab.request_id += 1;
+            } else {
+                if self.settings.default_engine_webview2
+                    || (self.settings.auto_webview2 && should_auto_webview(&url))
+                {
+                    tab.use_webview2 = true;
+                }
+                is_wv2 = tab.use_webview2;
+                tab_id = tab.id;
+                is_priv = tab.is_private;
+                if is_wv2 {
+                    tab.title = domain_from_url(&url);
+                    tab.state = PageState::Internal;
+                }
+            }
+        }
+
+        if !url.starts_with("aether://") {
+            if is_wv2 {
+                self.webview_host.navigate(tab_id, &url);
+                if !is_priv {
+                    if let Some(store) = &self.storage {
+                        let _ = store.record_visit(&url, &domain_from_url(&url));
+                    }
+                }
+            } else {
+                self.start_fetch(idx, url, ctx);
+            }
+        }
+        if idx == self.active_tab {
+            self.sync_address_bar();
+        }
+        self.persist_session();
+        self.update_mcp_snapshot();
+    }
+
+    fn toggle_active_engine_mode(&mut self, ctx: &egui::Context) {
+        let idx = self.active_tab;
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let url = self.tabs[idx].url.clone();
+        if url.starts_with("aether://") {
+            self.show_toast("Open a website first to switch engine mode");
+            return;
+        }
+        let new_wv2 = !self.tabs[idx].use_webview2;
+        self.tabs[idx].use_webview2 = new_wv2;
+        let tid = self.tabs[idx].id;
+        if new_wv2 {
+            self.tabs[idx].reader_mode = false;
+            self.tabs[idx].title = domain_from_url(&url);
+            self.webview_host.navigate(tid, &url);
+            self.show_toast("Switched tab to ⚡ WebView2 Mode");
+        } else {
+            self.webview_host.close_tab(tid);
+            self.start_fetch(idx, url, ctx);
+            self.show_toast("Switched tab to 🦀 Custom Rust Engine");
+        }
+    }
+
+    fn go_back(&mut self, ctx: &egui::Context) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if tab.use_webview2 {
+                self.webview_host.go_back(tab.id);
+                return;
+            }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.can_go_back() {
+                tab.history_index -= 1;
+                let url = tab.history[tab.history_index].clone();
+                self.navigate_tab(self.active_tab, url, false, ctx);
+            }
+        }
+    }
+
+    fn go_forward(&mut self, ctx: &egui::Context) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if tab.use_webview2 {
+                self.webview_host.go_forward(tab.id);
+                return;
+            }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.can_go_forward() {
+                tab.history_index += 1;
+                let url = tab.history[tab.history_index].clone();
+                self.navigate_tab(self.active_tab, url, false, ctx);
+            }
+        }
+    }
+
+    fn reload_active(&mut self, ctx: &egui::Context) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if tab.use_webview2 {
+                self.webview_host.reload(tab.id);
+                return;
+            }
+            let url = tab.url.clone();
+            if !url.starts_with("aether://") {
+                self.start_fetch(self.active_tab, url, ctx);
+            }
+        }
+    }
+
+    fn eval_js_in_active_tab(&mut self, code: &str, ctx: &egui::Context) {
+        if self.tabs[self.active_tab].use_webview2 {
+            let tid = self.tabs[self.active_tab].id;
+            self.webview_host.eval_js(tid, code);
+            self.tabs[self.active_tab].console_logs.push(JsConsoleEntry {
+                level: ConsoleLevel::Log,
+                message: format!("[WebView2 eval] {code}"),
+            });
+            return;
+        }
+        let tab = &mut self.tabs[self.active_tab];
+        let url = tab.url.clone();
+        let title = tab.title.clone();
+        let body_text = tab.extracted_text();
+        let out = JsRuntime::eval_with_page(&url, &title, &body_text, code);
+
+        tab.console_logs.extend(out.console);
+        if out.error.is_none() {
+            tab.console_logs.push(JsConsoleEntry {
+                level: ConsoleLevel::Result,
+                message: out.value,
+            });
+        }
+        if let Some(new_t) = out.new_title {
+            tab.title = new_t;
+        }
+        if !out.injected_css.is_empty() {
+            if let PageState::Ready {
+                doc,
+                styled,
+                cached_layout,
+                ..
+            } = &mut tab.state
+            {
+                let mut sheets = Vec::new();
+                for inline in doc.inline_stylesheets() {
+                    sheets.push(parse_stylesheet(&inline));
+                }
+                for css in &out.injected_css {
+                    sheets.push(parse_stylesheet(css));
+                }
+                *styled = compute_styles(doc, &sheets);
+                *cached_layout = None;
+            }
+        }
+        if let Some(nav) = out.navigate_to {
+            self.navigate_active(&nav, ctx);
+        }
+    }
+
+    fn start_download(&self, raw_url: String, ctx: &egui::Context) {
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        let egui_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let filename = url::Url::parse(&raw_url)
+                .ok()
+                .and_then(|u| u.path_segments()?.last().map(str::to_string))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "download.bin".to_string());
+
+            let dl_dir = directories::UserDirs::new()
+                .and_then(|u| u.download_dir().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| PathBuf::from("."));
+            let _ = std::fs::create_dir_all(&dl_dir);
+            let save_path = dl_dir.join(&filename);
+
+            match http.fetch_bytes(&raw_url) {
+                Ok((bytes, _)) => {
+                    let ok = std::fs::write(&save_path, &bytes).is_ok();
+                    let _ = tx.send(WorkerEvent::DownloadFinished {
+                        url: raw_url,
+                        filename,
+                        save_path: save_path.to_string_lossy().to_string(),
+                        bytes: bytes.len(),
+                        ok,
+                    });
+                }
+                Err(_) => {
+                    let _ = tx.send(WorkerEvent::DownloadFinished {
+                        url: raw_url,
+                        filename,
+                        save_path: save_path.to_string_lossy().to_string(),
+                        bytes: 0,
+                        ok: false,
+                    });
+                }
+            }
+            egui_ctx.request_repaint();
+        });
+    }
+
+    fn take_screenshot(&self, ctx: &egui::Context) {
+        let tx = self.tx.clone();
+        let egui_ctx = ctx.clone();
+        let pid = std::process::id();
+
+        std::thread::spawn(move || {
+            let pics = directories::UserDirs::new()
+                .and_then(|u| u.picture_dir().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Aether");
+            let _ = std::fs::create_dir_all(&pics);
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let file = pics.join(format!("aether_{ts}.png"));
+            let file_str = file.to_string_lossy().to_string();
+
+            let script = format!(
+                r#"Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class AetherShot {{
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT {{ public int Left, Top, Right, Bottom; }}
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc f, IntPtr l);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    public static IntPtr Find(uint pid) {{
+        IntPtr best = IntPtr.Zero; int area = 0;
+        EnumWindows((h, l) => {{
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h)) {{
+                RECT r; if (GetWindowRect(h, out r)) {{
+                    int a = (r.Right - r.Left) * (r.Bottom - r.Top);
+                    if (a > area) {{ area = a; best = h; }}
+                }}
+            }}
+            return true;
+        }}, IntPtr.Zero);
+        return best;
+    }}
+}}
+"@
+$h = [AetherShot]::Find({pid})
+if ($h -ne [IntPtr]::Zero) {{
+    $r = New-Object AetherShot+RECT
+    [AetherShot]::GetWindowRect($h, [ref]$r) | Out-Null
+    $bmp = New-Object System.Drawing.Bitmap ([Math]::Max(1,$r.Right-$r.Left)), ([Math]::Max(1,$r.Bottom-$r.Top))
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    [AetherShot]::PrintWindow($h, $hdc, 2) | Out-Null
+    $g.ReleaseHdc($hdc); $g.Dispose()
+    $bmp.Save('{file_str}', [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+}}"#
+            );
+
+            let res = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &script])
+                .output();
+
+            let msg = if res.map(|o| o.status.success()).unwrap_or(false) && file.exists() {
+                format!("Screenshot saved to Pictures\\Aether\\aether_{ts}.png")
+            } else {
+                "Screenshot failed".to_string()
+            };
+            let _ = tx.send(WorkerEvent::Toast(msg));
+            egui_ctx.request_repaint();
+        });
+    }
+
+    fn start_fetch(&mut self, tab_idx: usize, url: String, ctx: &egui::Context) {
+        let domain = domain_from_url(&url);
+        let site_perm = self
+            .storage
+            .as_ref()
+            .map(|s| s.get_site_permissions(&domain))
+            .unwrap_or_else(|| browser_storage::SitePermissions::default_for(&domain));
+
+        let mut blocker = self.adblocker.clone();
+        blocker.enabled = self.settings.adblock_enabled && site_perm.adblock_enabled;
+        let allow_images = site_perm.allow_images;
+        let allow_scripts = site_perm.allow_scripts;
+
+        let matching_plugins = self.plugin_host.matching_plugins(&url);
+        let user_scripts = self
+            .storage
+            .as_ref()
+            .and_then(|s| s.list_user_scripts().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.enabled && matches_url_pattern(&s.match_pattern, &url))
+            .collect::<Vec<_>>();
+
+        let tab = &mut self.tabs[tab_idx];
+        tab.request_id += 1;
+        let tab_id = tab.id;
+        let request_id = tab.request_id;
+        tab.state = PageState::Loading(url.clone());
+        tab.title = "Loading…".to_string();
+        tab.blocked_count = 0;
+
+        let http = if tab.is_private {
+            HttpClient::with_privacy(
+                doh_from_pref(self.settings.doh_provider),
+                self.settings.block_third_party_cookies,
+            )
+        } else {
+            self.http.clone()
+        };
+        let tx = self.tx.clone();
+        let egui_ctx = ctx.clone();
+
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let mut network_logs = Vec::new();
+            let mut console_logs = Vec::new();
+
+            if blocker.should_block(&url) {
+                let _ = tx.send(WorkerEvent::PageError {
+                    tab_id,
+                    request_id,
+                    url,
+                    error: "Blocked by Aether Ad & Tracker Shield.".to_string(),
+                });
+                egui_ctx.request_repaint();
+                return;
+            }
+
+            match http.fetch_text(&url) {
+                Ok(fetched) => {
+                    let final_url = fetched.final_url.clone();
+                    network_logs.push(NetworkLogEntry {
+                        url: final_url.clone(),
+                        status: fetched.status.to_string(),
+                        kind: "DOC".to_string(),
+                        size_bytes: fetched.body.len(),
+                        blocked: false,
+                    });
+
+                    let doc = if fetched.content_type.contains("text/plain")
+                        || fetched.content_type.contains("application/json")
+                    {
+                        let escaped = fetched
+                            .body
+                            .replace('&', "&amp;")
+                            .replace('<', "&lt;")
+                            .replace('>', "&gt;");
+                        parse_html(&format!("<html><body><pre>{escaped}</pre></body></html>"))
+                    } else {
+                        parse_html(&fetched.body)
+                    };
+
+                    let mut title = doc.title().unwrap_or_else(|| domain_from_url(&final_url));
+                    let mut blocked = 0usize;
+
+                    // Fetch up to 4 external stylesheets concurrently with 90s in-memory cache
+                    let mut css_urls = Vec::new();
+                    for href in doc.external_stylesheet_hrefs().into_iter().take(4) {
+                        if let Some(css_url) = resolve_url(&final_url, &href) {
+                            if blocker.should_block(&css_url) {
+                                blocked += 1;
+                                network_logs.push(NetworkLogEntry {
+                                    url: css_url,
+                                    status: "BLOCKED".into(),
+                                    kind: "CSS".into(),
+                                    size_bytes: 0,
+                                    blocked: true,
+                                });
+                            } else {
+                                css_urls.push(css_url);
+                            }
+                        }
+                    }
+
+                    let fetched_css: Vec<(String, u16, String)> = std::thread::scope(|s| {
+                        let handles: Vec<_> = css_urls
+                            .iter()
+                            .map(|u| {
+                                let client = &http;
+                                s.spawn(move || {
+                                    client
+                                        .fetch_text_cached(u)
+                                        .ok()
+                                        .map(|d| (u.clone(), d.status, d.body))
+                                })
+                            })
+                            .collect();
+                        handles
+                            .into_iter()
+                            .filter_map(|h| h.join().ok().flatten())
+                            .collect()
+                    });
+
+                    let mut stylesheets = Vec::new();
+                    for (css_url, status, body) in fetched_css {
+                        network_logs.push(NetworkLogEntry {
+                            url: css_url,
+                            status: status.to_string(),
+                            kind: "CSS".into(),
+                            size_bytes: body.len(),
+                            blocked: false,
+                        });
+                        stylesheets.push(parse_stylesheet(&body));
+                    }
+                    for inline in doc.inline_stylesheets() {
+                        stylesheets.push(parse_stylesheet(&inline));
+                    }
+
+                    // Apply matching plugin CSS + JS and custom User Scripts
+                    let body_text = doc.text_content(doc.body());
+                    for plugin in &matching_plugins {
+                        if !plugin.inject_css.trim().is_empty() {
+                            stylesheets.push(parse_stylesheet(&plugin.inject_css));
+                        }
+                        if allow_scripts && !plugin.inject_js.trim().is_empty() {
+                            let res = JsRuntime::eval_with_page(&final_url, &title, &body_text, &plugin.inject_js);
+                            console_logs.extend(res.console);
+                            if let Some(t) = res.new_title {
+                                title = t;
+                            }
+                            for css in res.injected_css {
+                                stylesheets.push(parse_stylesheet(&css));
+                            }
+                        }
+                    }
+                    if allow_scripts {
+                        for script in &user_scripts {
+                            let res = JsRuntime::eval_with_page(&final_url, &title, &body_text, &script.code);
+                            console_logs.extend(res.console);
+                            if let Some(t) = res.new_title {
+                                title = t;
+                            }
+                            for css in res.injected_css {
+                                stylesheets.push(parse_stylesheet(&css));
+                            }
+                        }
+                    }
+
+                    let styled = compute_styles(&doc, &stylesheets);
+                    let img_srcs: Vec<String> = doc.image_urls().into_iter().take(12).collect();
+
+                    let mut allowed_imgs = Vec::new();
+                    for raw_src in img_srcs {
+                        if let Some(abs_src) = resolve_url(&final_url, &raw_src) {
+                            if blocker.should_block(&abs_src) {
+                                blocked += 1;
+                                network_logs.push(NetworkLogEntry {
+                                    url: abs_src,
+                                    status: "BLOCKED".into(),
+                                    kind: "IMG".into(),
+                                    size_bytes: 0,
+                                    blocked: true,
+                                });
+                            } else if allow_images {
+                                allowed_imgs.push((raw_src, abs_src));
+                            }
+                        }
+                    }
+
+                    let load_ms = started.elapsed().as_millis() as u64;
+                    let _ = tx.send(WorkerEvent::PageLoaded {
+                        tab_id,
+                        request_id,
+                        final_url: final_url.clone(),
+                        title,
+                        doc,
+                        styled,
+                        blocked,
+                        load_ms,
+                        console: console_logs,
+                        network: network_logs,
+                    });
+                    egui_ctx.request_repaint();
+
+                    // Fetch images concurrently in batches of 4 for fast visual pop-in
+                    for chunk in allowed_imgs.chunks(4) {
+                        std::thread::scope(|s| {
+                            for (raw_src, abs_src) in chunk {
+                                let client = &http;
+                                let tx_ref = &tx;
+                                let ctx_ref = &egui_ctx;
+                                s.spawn(move || {
+                                    if let Ok((bytes, _)) = client.fetch_bytes(abs_src) {
+                                        if let Some(color_img) = decode_image_to_color_image(&bytes) {
+                                            let _ = tx_ref.send(WorkerEvent::ImageLoaded {
+                                                tab_id,
+                                                request_id,
+                                                src: raw_src.clone(),
+                                                image: color_img,
+                                            });
+                                            ctx_ref.request_repaint();
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(WorkerEvent::PageError {
+                        tab_id,
+                        request_id,
+                        url,
+                        error: err.to_string(),
+                    });
+                    egui_ctx.request_repaint();
+                }
+            }
+        });
+    }
+
+    fn poll_worker_and_mcp(&mut self, ctx: &egui::Context) {
+        let mut snapshot_dirty = false;
+
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                WorkerEvent::PageLoaded {
+                    tab_id,
+                    request_id,
+                    final_url,
+                    title,
+                    doc,
+                    styled,
+                    blocked,
+                    load_ms,
+                    console,
+                    network,
+                } => {
+                    if let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) {
+                        let tab = &mut self.tabs[pos];
+                        if tab.request_id != request_id {
+                            continue;
+                        }
+                        let is_private = tab.is_private;
+                        tab.url = final_url.clone();
+                        tab.title = title.clone();
+                        tab.blocked_count = blocked;
+                        tab.last_load_ms = Some(load_ms);
+                        tab.console_logs = console;
+                        tab.network_logs = network;
+                        self.total_blocked += blocked;
+                        tab.state = PageState::Ready {
+                            doc,
+                            styled,
+                            cached_layout: None,
+                            textures: HashMap::new(),
+                            form_values: HashMap::new(),
+                        };
+                        if !is_private {
+                            if let Some(store) = &self.storage {
+                                let _ = store.record_visit(&final_url, &title);
+                            }
+                        }
+                        if pos == self.active_tab {
+                            self.sync_address_bar();
+                        }
+                        self.persist_session();
+                        snapshot_dirty = true;
+                    }
+                }
+                WorkerEvent::PageError {
+                    tab_id,
+                    request_id,
+                    url,
+                    error,
+                } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if tab.request_id != request_id {
+                            continue;
+                        }
+                        tab.title = "Load Error".to_string();
+                        tab.state = PageState::Error {
+                            url,
+                            message: error,
+                        };
+                        snapshot_dirty = true;
+                    }
+                }
+                WorkerEvent::ImageLoaded {
+                    tab_id,
+                    request_id,
+                    src,
+                    image,
+                } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        if tab.request_id != request_id {
+                            continue;
+                        }
+                        if let PageState::Ready { textures, .. } = &mut tab.state {
+                            let handle = ctx.load_texture(
+                                format!("img-{tab_id}-{src}"),
+                                image,
+                                TextureOptions::LINEAR,
+                            );
+                            textures.insert(src, handle);
+                        }
+                    }
+                }
+                WorkerEvent::GeminiReply(res) => {
+                    self.right_panel.ai_loading = false;
+                    match res {
+                        Ok(reply) => self.right_panel.ai_messages.push(AiMessage {
+                            role: "Gemini".into(),
+                            text: reply,
+                        }),
+                        Err(err) => self.right_panel.ai_messages.push(AiMessage {
+                            role: "Error".into(),
+                            text: err,
+                        }),
+                    }
+                }
+                WorkerEvent::DownloadFinished {
+                    url,
+                    filename,
+                    save_path,
+                    bytes,
+                    ok,
+                } => {
+                    let status = if ok { "Completed" } else { "Failed" };
+                    if let Some(store) = &self.storage {
+                        let _ = store.record_download(&url, &filename, &save_path, bytes as i64, status);
+                    }
+                    self.show_toast(if ok {
+                        format!("Downloaded {filename} ({bytes} bytes)")
+                    } else {
+                        format!("Download failed: {filename}")
+                    });
+                }
+                WorkerEvent::Suggestions { request_id, items } => {
+                    if request_id == self.suggest_request_id {
+                        self.suggestions = items;
+                        self.selected_suggestion = None;
+                    }
+                }
+                WorkerEvent::Toast(msg) => self.show_toast(msg),
+            }
+        }
+
+        // Handle incoming Antigravity MCP / HTTP remote commands
+        let mut remote_cmds = Vec::new();
+        while let Ok(cmd) = self.mcp_rx.try_recv() {
+            remote_cmds.push(cmd);
+        }
+        for cmd in remote_cmds {
+            match cmd {
+                RemoteCommand::OpenTab(url) => {
+                    let resolved = resolve_input(&url, self.search_engine());
+                    self.open_new_tab(resolved, false, ctx);
+                }
+                RemoteCommand::Navigate(url) => {
+                    self.navigate_active(&url, ctx);
+                }
+                RemoteCommand::CloseTab(maybe_id) => {
+                    let idx = maybe_id
+                        .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+                        .unwrap_or(self.active_tab);
+                    self.close_tab(idx);
+                }
+                RemoteCommand::EvalJs(code) => {
+                    self.eval_js_in_active_tab(&code, ctx);
+                }
+                RemoteCommand::SwitchTab(id) => {
+                    if let Some(pos) = self.tabs.iter().position(|t| t.id == id) {
+                        self.select_tab(pos, ctx);
+                    }
+                }
+                RemoteCommand::TakeScreenshot => {
+                    self.take_screenshot(ctx);
+                }
+            }
+            snapshot_dirty = true;
+        }
+
+        if snapshot_dirty {
+            self.update_mcp_snapshot();
+        }
+    }
+
+    fn update_mcp_snapshot(&self) {
+        if let Ok(mut snap) = self.mcp_snapshot.lock() {
+            snap.tabs = self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(i, t)| TabSummary {
+                    id: t.id,
+                    title: t.title.clone(),
+                    url: t.url.clone(),
+                    active: i == self.active_tab,
+                    workspace: t.workspace_id.clone(),
+                    pinned: t.pinned,
+                })
+                .collect();
+            if let Some(active) = self.tabs.get(self.active_tab) {
+                snap.active_url = active.url.clone();
+                snap.active_title = active.title.clone();
+                snap.active_text = active.extracted_text().chars().take(16_000).collect();
+                snap.active_links = active.extracted_links();
+            }
+        }
+    }
+
+    fn persist_session(&self) {
+        if let Some(store) = &self.storage {
+            let saved_tabs: Vec<SavedTab> = self
+                .tabs
+                .iter()
+                .filter(|t| !t.is_private)
+                .map(|t| SavedTab {
+                    url: t.url.clone(),
+                    title: t.title.clone(),
+                    pinned: t.pinned,
+                    workspace_id: t.workspace_id.clone(),
+                })
+                .collect();
+            let session = SavedSession {
+                tabs: saved_tabs,
+                active_index: self.active_tab,
+                workspaces: self.workspaces.clone(),
+                active_workspace_id: self.active_workspace_id.clone(),
+            };
+            let _ = store.save_session(&session);
+        }
+    }
+
+    fn persist_settings(&mut self, ctx: &egui::Context) {
+        self.settings.dark_mode = self.settings.theme.is_dark();
+        self.adblocker.enabled = self.settings.adblock_enabled;
+        self.http = HttpClient::with_privacy(
+            doh_from_pref(self.settings.doh_provider),
+            self.settings.block_third_party_cookies,
+        );
+        apply_theme(ctx, self.settings.theme);
+        if let Some(store) = &self.storage {
+            let _ = store.save_settings(&self.settings);
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let typing = ctx.wants_keyboard_input();
+
+        let mut new_tab = false;
+        let mut new_private = false;
+        let mut close_tab = false;
+        let mut focus_addr = false;
+        let mut reload = false;
+        let mut back = false;
+        let mut forward = false;
+        let mut open_hist = false;
+        let mut open_bm = false;
+        let mut open_dl = false;
+        let mut toggle_addr = false;
+        let mut toggle_palette = false;
+        let mut toggle_split = false;
+        let mut toggle_devtools = false;
+        let mut toggle_reader = false;
+        let mut screenshot = false;
+        let mut vim_scroll: f32 = 0.0;
+
+        ctx.input(|i| {
+            if i.modifiers.ctrl && i.key_pressed(Key::K) {
+                toggle_palette = true;
+            }
+            if i.key_pressed(Key::Escape) && self.show_command_palette {
+                toggle_palette = true;
+            }
+            if i.key_pressed(Key::F12) || (i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::I)) {
+                toggle_devtools = true;
+            }
+            if i.modifiers.alt && i.key_pressed(Key::R) {
+                toggle_reader = true;
+            }
+            if i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::S) {
+                screenshot = true;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::J) {
+                open_dl = true;
+            }
+            if i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::N) {
+                new_private = true;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::Backslash) {
+                toggle_split = true;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::T) {
+                new_tab = true;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::W) {
+                close_tab = true;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::L) {
+                focus_addr = true;
+            }
+            if (i.modifiers.ctrl && i.key_pressed(Key::R)) || i.key_pressed(Key::F5) {
+                reload = true;
+            }
+            if i.modifiers.alt && i.key_pressed(Key::ArrowLeft) {
+                back = true;
+            }
+            if i.modifiers.alt && i.key_pressed(Key::ArrowRight) {
+                forward = true;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::H) {
+                open_hist = true;
+            }
+            if i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::B) {
+                toggle_addr = true;
+            } else if i.modifiers.ctrl && i.key_pressed(Key::B) {
+                open_bm = true;
+            }
+
+            if self.settings.vim_navigation
+                && !typing
+                && !self.show_command_palette
+                && !i.modifiers.ctrl
+                && !i.modifiers.alt
+            {
+                if i.key_pressed(Key::J) {
+                    vim_scroll += 120.0;
+                }
+                if i.key_pressed(Key::K) {
+                    vim_scroll -= 120.0;
+                }
+                if i.modifiers.shift && i.key_pressed(Key::H) {
+                    back = true;
+                }
+                if i.modifiers.shift && i.key_pressed(Key::L) {
+                    forward = true;
+                }
+                if i.key_pressed(Key::Slash) {
+                    focus_addr = true;
+                }
+            }
+        });
+
+        if toggle_palette {
+            self.show_command_palette = !self.show_command_palette;
+            self.palette_query.clear();
+            self.palette_selected = 0;
+        }
+        if toggle_devtools {
+            self.devtools.open = !self.devtools.open;
+        }
+        if toggle_reader {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.reader_mode = !tab.reader_mode;
+            }
+        }
+        if screenshot {
+            self.take_screenshot(ctx);
+        }
+        if open_dl {
+            self.open_new_tab("aether://downloads".to_string(), false, ctx);
+        }
+        if new_tab {
+            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+        }
+        if new_private {
+            self.open_new_tab("aether://newtab".to_string(), true, ctx);
+        }
+        if toggle_split {
+            self.toggle_split_screen(ctx);
+        }
+        if close_tab {
+            self.close_tab(self.active_tab);
+        }
+        if toggle_addr {
+            self.settings.show_address_bar = !self.settings.show_address_bar;
+            self.persist_settings(ctx);
+        }
+        if focus_addr {
+            self.settings.show_address_bar = true;
+            self.focus_address_bar = true;
+        }
+        if reload {
+            self.reload_active(ctx);
+        }
+        if back {
+            self.go_back(ctx);
+        }
+        if forward {
+            self.go_forward(ctx);
+        }
+        if open_hist {
+            self.open_new_tab("aether://history".to_string(), false, ctx);
+        }
+        if open_bm {
+            self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
+        }
+        if vim_scroll != 0.0 {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.scroll_offset_y = (tab.scroll_offset_y + vim_scroll).max(0.0);
+            }
+        }
+    }
+
+    fn handle_frameless_resize(&self, ctx: &egui::Context) {
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if is_max {
+            return;
+        }
+        let rect = ctx.screen_rect();
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+            return;
+        };
+        let edge = 5.0;
+        let left = pos.x <= rect.min.x + edge;
+        let right = pos.x >= rect.max.x - edge;
+        let top = pos.y <= rect.min.y + edge;
+        let bottom = pos.y >= rect.max.y - edge;
+
+        let dir = match (left, right, top, bottom) {
+            (true, _, true, _) => Some(ResizeDirection::NorthWest),
+            (_, true, true, _) => Some(ResizeDirection::NorthEast),
+            (true, _, _, true) => Some(ResizeDirection::SouthWest),
+            (_, true, _, true) => Some(ResizeDirection::SouthEast),
+            (true, _, _, _) => Some(ResizeDirection::West),
+            (_, true, _, _) => Some(ResizeDirection::East),
+            (_, _, true, _) => Some(ResizeDirection::North),
+            (_, _, _, true) => Some(ResizeDirection::South),
+            _ => None,
+        };
+
+        if let Some(d) = dir {
+            let icon = match d {
+                ResizeDirection::North | ResizeDirection::South => CursorIcon::ResizeVertical,
+                ResizeDirection::East | ResizeDirection::West => CursorIcon::ResizeHorizontal,
+                ResizeDirection::NorthWest | ResizeDirection::SouthEast => CursorIcon::ResizeNwSe,
+                ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::ResizeNeSw,
+            };
+            ctx.set_cursor_icon(icon);
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
+            }
+        }
+    }
+
+    fn render_custom_titlebar(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
+        let active_private = self.tabs.get(self.active_tab).map(|t| t.is_private).unwrap_or(false);
+
+        egui::TopBottomPanel::top("custom_titlebar")
+            .exact_height(42.0)
+            .frame(
+                Frame::new().fill(p.shell_bg).inner_margin(Margin {
+                    left: 12,
+                    right: 6,
+                    top: 4,
+                    bottom: 4,
+                }),
+            )
+            .show(ctx, |ui| {
+                let titlebar_rect = ui.max_rect();
+                let drag_resp = ui.interact(
+                    titlebar_rect,
+                    ui.id().with("titlebar_drag"),
+                    Sense::click_and_drag(),
+                );
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if drag_resp.double_clicked() {
+                    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                }
+
+                ui.horizontal_centered(|ui| {
+                    let brand_color = if active_private { p.private_accent } else { p.accent };
+                    let brand_text = if active_private {
+                        "◆  Aether  •  Private"
+                    } else {
+                        "◆  Aether"
+                    };
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(
+                            brand_color.r(),
+                            brand_color.g(),
+                            brand_color.b(),
+                            34,
+                        ))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(brand_text).strong().size(12.5).color(brand_color));
+                        });
+
+                    if self.settings.tab_position == TabPosition::Left {
+                        ui.add_space(4.0);
+                        let icon = if self.settings.sidebar_auto_collapse { "◧" } else { "☰" };
+                        let tip = if self.settings.sidebar_auto_collapse {
+                            "Sidebar: Compact Auto-Expand (click to lock open)"
+                        } else {
+                            "Sidebar: Locked Open (click for compact favicon rail)"
+                        };
+                        if icon_button(ui, icon, 14.0, p, !self.settings.sidebar_auto_collapse, tip).clicked() {
+                            self.settings.sidebar_auto_collapse = !self.settings.sidebar_auto_collapse;
+                            self.persist_settings(ctx);
+                        }
+                    }
+
+                    ui.add_space(4.0);
+                    if pill_chip(ui, "⌘  Ctrl+K", p, false)
+                        .on_hover_text("Open Command Palette (Ctrl+K)")
+                        .clicked()
+                    {
+                        self.show_command_palette = true;
+                        self.palette_query.clear();
+                        self.palette_selected = 0;
+                    }
+
+                    // Active Profile pill
+                    let profile_label = self
+                        .storage
+                        .as_ref()
+                        .map(|s| s.profile_name.clone())
+                        .unwrap_or_else(|| "Default".to_string());
+                    ui.add_space(4.0);
+                    if pill_chip(ui, &format!("👤 {profile_label}"), p, false)
+                        .on_hover_text("Manage or switch browser profiles in Settings")
+                        .clicked()
+                    {
+                        self.open_new_tab("aether://settings".to_string(), false, ctx);
+                    }
+
+                    // 1-click Free RAM button in titlebar
+                    ui.add_space(4.0);
+                    let wv_live = self.webview_host.live_count();
+                    if pill_chip(ui, &format!("🧹 Free RAM ({wv_live})"), p, false)
+                        .on_hover_text("Hibernate inactive tabs, suspend background WebView2 processes, and trim Windows working set")
+                        .clicked()
+                    {
+                        self.hibernate_inactive_tabs();
+                    }
+
+                    // Antigravity MCP live indicator + active page load speed badge
+                    if self.mcp_handle.running {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("● MCP :{}", self.mcp_handle.port))
+                                .size(11.0)
+                                .color(p.success),
+                        )
+                        .on_hover_text(format!(
+                            "Antigravity Control Server active at http://127.0.0.1:{}/mcp",
+                            self.mcp_handle.port
+                        ));
+                    }
+                    if let Some(ms) = self.tabs.get(self.active_tab).and_then(|t| t.last_load_ms) {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!("⚡ {ms}ms"))
+                                .size(11.0)
+                                .color(p.text_muted),
+                        )
+                        .on_hover_text(format!(
+                            "Custom Rust engine load time (HTTP cache: {} items)",
+                            self.http.cache_len()
+                        ));
+                    }
+
+                    if self.settings.tab_position == TabPosition::Top {
+                        ui.add_space(8.0);
+                        let mut select_idx = None;
+                        let mut close_idx = None;
+                        let mut open_new = false;
+
+                        ScrollArea::horizontal()
+                            .id_salt("top_tabs_scroll")
+                            .max_width((ui.available_width() - 140.0).max(120.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    for (idx, tab) in self.tabs.iter().enumerate() {
+                                        if tab.workspace_id != self.active_workspace_id {
+                                            continue;
+                                        }
+                                        let active = idx == self.active_tab;
+                                        let fill = if active { p.surface_active } else { Color32::TRANSPARENT };
+                                        let stroke = if active {
+                                            Stroke::new(1.0_f32, p.border)
+                                        } else {
+                                            Stroke::NONE
+                                        };
+                                        Frame::new()
+                                            .fill(fill)
+                                            .stroke(stroke)
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(Margin::symmetric(10, 4))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    let label = truncate(&tab.title, 18);
+                                                    let resp = ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(label)
+                                                                .size(12.0)
+                                                                .color(if active { p.text } else { p.text_muted }),
+                                                        )
+                                                        .sense(Sense::click()),
+                                                    );
+                                                    if resp.clicked() {
+                                                        select_idx = Some(idx);
+                                                    }
+                                                    if icon_button(ui, "×", 12.0, p, false, "Close tab").clicked() {
+                                                        close_idx = Some(idx);
+                                                    }
+                                                });
+                                            });
+                                    }
+                                    if icon_button(ui, "+", 15.0, p, false, "New Tab (Ctrl+T)").clicked() {
+                                        open_new = true;
+                                    }
+                                });
+                            });
+
+                        if let Some(i) = select_idx {
+                            self.select_tab(i, ctx);
+                        }
+                        if let Some(i) = close_idx {
+                            self.close_tab(i);
+                        }
+                        if open_new {
+                            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+                        }
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+
+                        if window_control_btn(ui, "✕", p, true).clicked() {
+                            self.persist_session();
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+
+                        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        if window_control_btn(ui, if is_max { "❐" } else { "□" }, p, false).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                        }
+
+                        if window_control_btn(ui, "—", p, false).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+                    });
+                });
+            });
+    }
+
+    fn render_address_bar(&mut self, ctx: &egui::Context) {
+        if !self.settings.show_address_bar {
+            return;
+        }
+        let p = self.palette();
+
+        egui::TopBottomPanel::top("address_bar")
+            .exact_height(46.0)
+            .frame(
+                Frame::new().fill(p.shell_bg).inner_margin(Margin {
+                    left: 12,
+                    right: 12,
+                    top: 2,
+                    bottom: 8,
+                }),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+
+                    let can_back = self.tabs.get(self.active_tab).map(|t| t.can_go_back()).unwrap_or(false);
+                    let can_fwd = self.tabs.get(self.active_tab).map(|t| t.can_go_forward()).unwrap_or(false);
+
+                    if icon_button_enabled(ui, "←", 14.5, p, can_back, "Back (Alt+Left)").clicked() {
+                        self.go_back(ctx);
+                    }
+                    if icon_button_enabled(ui, "→", 14.5, p, can_fwd, "Forward (Alt+Right)").clicked() {
+                        self.go_forward(ctx);
+                    }
+                    if icon_button(ui, "↻", 14.5, p, false, "Reload (Ctrl+R)").clicked() {
+                        self.reload_active(ctx);
+                    }
+                    if icon_button(ui, "⌂", 14.5, p, false, "New Tab").clicked() {
+                        self.navigate_active("aether://newtab", ctx);
+                    }
+
+                    ui.add_space(6.0);
+
+                    let active_url = self.tabs[self.active_tab].url.clone();
+                    let active_title = self.tabs[self.active_tab].title.clone();
+                    let active_blocked = self.tabs[self.active_tab].blocked_count;
+                    let active_reader = self.tabs[self.active_tab].reader_mode;
+                    let active_wv2 = self.tabs[self.active_tab].use_webview2;
+                    let engine_name = self.search_engine().name();
+                    let pill_width = (ui.available_width() - 426.0).max(160.0);
+
+                    let url_id = ui.id().with("address_text_edit");
+                    let is_focused = ctx.memory(|m| m.has_focus(url_id));
+                    let pill_stroke = if is_focused {
+                        Stroke::new(1.5_f32, p.accent)
+                    } else {
+                        Stroke::new(1.0_f32, p.border)
+                    };
+
+                    let pill_resp = Frame::new()
+                        .fill(p.surface)
+                        .stroke(pill_stroke)
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.set_width(pill_width);
+                            ui.horizontal_centered(|ui| {
+                                let shield_label = if active_url.starts_with("aether://") {
+                                    "◆"
+                                } else if active_url.starts_with("https://") {
+                                    "🔒"
+                                } else {
+                                    "○"
+                                };
+                                if icon_button(
+                                    ui,
+                                    shield_label,
+                                    12.5,
+                                    p,
+                                    self.show_site_popover,
+                                    "Site Permissions & Privacy Shield",
+                                )
+                                .clicked()
+                                    && !active_url.starts_with("aether://")
+                                {
+                                    self.show_site_popover = !self.show_site_popover;
+                                }
+
+                                let resp = ui.add_sized(
+                                    Vec2::new((pill_width - 135.0).max(80.0), 22.0),
+                                    TextEdit::singleline(&mut self.address_input)
+                                        .id(url_id)
+                                        .frame(false)
+                                        .font(FontId::proportional(13.5))
+                                        .hint_text(format!("Search with {engine_name} or enter URL…")),
+                                );
+                                if self.focus_address_bar {
+                                    resp.request_focus();
+                                    self.focus_address_bar = false;
+                                }
+                                if resp.changed() {
+                                    let q = self.address_input.trim().to_string();
+                                    if q.len() >= 2 && !q.starts_with("aether://") {
+                                        self.show_suggestions = true;
+                                        self.last_typed_at = Some(Instant::now());
+                                    } else {
+                                        self.show_suggestions = false;
+                                        self.suggestions.clear();
+                                    }
+                                }
+                                if resp.has_focus() {
+                                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                        self.show_suggestions = false;
+                                    }
+                                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) && !self.suggestions.is_empty() {
+                                        self.selected_suggestion = Some(match self.selected_suggestion {
+                                            Some(idx) => (idx + 1) % self.suggestions.len(),
+                                            None => 0,
+                                        });
+                                    }
+                                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) && !self.suggestions.is_empty() {
+                                        self.selected_suggestion = Some(match self.selected_suggestion {
+                                            Some(idx) => (idx + self.suggestions.len() - 1) % self.suggestions.len(),
+                                            None => self.suggestions.len() - 1,
+                                        });
+                                    }
+                                }
+                                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                    let query = if let Some(sel) = self.selected_suggestion {
+                                        self.suggestions
+                                            .get(sel)
+                                            .cloned()
+                                            .unwrap_or_else(|| self.address_input.clone())
+                                    } else {
+                                        self.address_input.clone()
+                                    };
+                                    self.show_suggestions = false;
+                                    self.selected_suggestion = None;
+                                    self.navigate_active(&query, ctx);
+                                }
+
+                                // Reader Mode toggle inside URL pill
+                                if !active_url.starts_with("aether://") {
+                                    if icon_button(ui, "📖", 13.0, p, active_reader, "Toggle Reader Mode (Alt+R)").clicked() {
+                                        self.tabs[self.active_tab].reader_mode = !active_reader;
+                                    }
+                                }
+
+                                if self.settings.adblock_enabled && !active_url.starts_with("aether://") {
+                                    let shield_txt = if active_blocked > 0 {
+                                        format!("🛡 {active_blocked}")
+                                    } else {
+                                        "🛡".to_string()
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(shield_txt).size(11.5).color(p.success),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Ad & Tracker Shield ({} blocked on page, {} total)",
+                                            active_blocked, self.total_blocked
+                                        ))
+                                        .clicked()
+                                    {
+                                        self.show_site_popover = !self.show_site_popover;
+                                    }
+                                }
+
+                                if !active_url.starts_with("aether://") {
+                                    let is_bm = self
+                                        .storage
+                                        .as_ref()
+                                        .and_then(|s| s.is_bookmarked(&active_url).ok())
+                                        .unwrap_or(false);
+                                    let star = if is_bm { "★" } else { "☆" };
+                                    if icon_button(ui, star, 14.0, p, is_bm, "Bookmark this page").clicked() {
+                                        if let Some(store) = &self.storage {
+                                            if is_bm {
+                                                let _ = store.remove_bookmark(&active_url);
+                                            } else {
+                                                let _ = store.add_bookmark(&active_url, &active_title, "General");
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    self.address_bar_rect = pill_resp.response.rect;
+
+                    ui.add_space(4.0);
+
+                    // Dual-Mode Engine Toggle (Rust Engine <-> WebView2)
+                    let mode_label = if active_wv2 { "⚡ WebView2" } else { "🦀 Rust" };
+                    if pill_chip(ui, mode_label, p, active_wv2)
+                        .on_hover_text("Switch active tab between Custom Rust Engine and WebView2 (for YouTube/SPAs)")
+                        .clicked()
+                    {
+                        self.toggle_active_engine_mode(ctx);
+                    }
+
+                    // Split-Screen
+                    if icon_button(ui, "◫", 14.0, p, self.split_tab.is_some(), "Split-Screen (Ctrl+\\)").clicked() {
+                        self.toggle_split_screen(ctx);
+                    }
+                    // Screenshot
+                    if icon_button(ui, "📷", 13.5, p, false, "Screenshot Window (Ctrl+Shift+S)").clicked() {
+                        self.take_screenshot(ctx);
+                    }
+                    // DevTools
+                    if icon_button(ui, "{}", 12.5, p, self.devtools.open, "DevTools (F12)").clicked() {
+                        self.devtools.open = !self.devtools.open;
+                    }
+                    // Gemini AI / Productivity Drawer
+                    let gemini_active = self.right_panel.open && self.right_panel.active_tab == RightPanelTab::Gemini;
+                    if pill_chip(ui, "✦ Gemini", p, gemini_active)
+                        .on_hover_text("Toggle Gemini AI, Notes & Vault Sidebar")
+                        .clicked()
+                    {
+                        if self.right_panel.open && self.right_panel.active_tab == RightPanelTab::Gemini {
+                            self.right_panel.open = false;
+                        } else {
+                            self.right_panel.open = true;
+                            self.right_panel.active_tab = RightPanelTab::Gemini;
+                        }
+                    }
+                    // Private Tab
+                    if icon_button(ui, "🕵", 13.5, p, false, "New Private Tab (Ctrl+Shift+N)").clicked() {
+                        self.open_new_tab("aether://newtab".to_string(), true, ctx);
+                    }
+                    // Theme cycler
+                    if icon_button(
+                        ui,
+                        if self.settings.theme.is_dark() { "☀" } else { "☾" },
+                        14.0,
+                        p,
+                        false,
+                        &format!("Theme: {} (click to cycle)", self.settings.theme.name()),
+                    )
+                    .clicked()
+                    {
+                        self.cycle_theme(ctx);
+                    }
+                    // Settings
+                    if icon_button(ui, "⚙", 14.0, p, false, "Settings").clicked() {
+                        self.open_new_tab("aether://settings".to_string(), false, ctx);
+                    }
+                });
+            });
+    }
+
+    fn cycle_theme(&mut self, ctx: &egui::Context) {
+        let all = ThemePreset::all();
+        let pos = all.iter().position(|&t| t == self.settings.theme).unwrap_or(0);
+        self.settings.theme = all[(pos + 1) % all.len()];
+        self.persist_settings(ctx);
+    }
+
+    fn render_left_sidebar(&mut self, ctx: &egui::Context) {
+        if self.settings.tab_position != TabPosition::Left {
+            return;
+        }
+        let p = self.palette();
+
+        // Compact favicon-only rail (56px) that auto-expands to full width (238px) on hover
+        let prev_width = if !self.settings.sidebar_auto_collapse || self.sidebar_hovered {
+            238.0
+        } else {
+            56.0
+        };
+        if self.settings.sidebar_auto_collapse {
+            let pointer_in = ctx
+                .input(|i| i.pointer.hover_pos())
+                .map(|pt| pt.x <= prev_width + 4.0 && pt.y >= 42.0)
+                .unwrap_or(false);
+            self.sidebar_hovered =
+                pointer_in || self.tab_context_menu.is_some() || self.adding_workspace;
+        } else {
+            self.sidebar_hovered = true;
+        }
+
+        let compact = self.settings.sidebar_auto_collapse && !self.sidebar_hovered;
+        let panel_width = if compact { 56.0 } else { 238.0 };
+
+        egui::SidePanel::left("left_tab_sidebar")
+            .resizable(false)
+            .exact_width(panel_width)
+            .frame(
+                Frame::new().fill(p.shell_bg).inner_margin(Margin {
+                    left: if compact { 6 } else { 10 },
+                    right: if compact { 6 } else { 8 },
+                    top: 4,
+                    bottom: 10,
+                }),
+            )
+            .show(ctx, |ui| {
+                let mut select_idx = None;
+                let mut close_idx = None;
+
+                if compact {
+                    // Compact Favicon-Only Mode
+                    ui.vertical_centered(|ui| {
+                        // Active workspace color dot
+                        if let Some(ws) = self.workspaces.iter().find(|w| w.id == self.active_workspace_id) {
+                            let ws_col = Color32::from_rgb(ws.color_rgb[0], ws.color_rgb[1], ws.color_rgb[2]);
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(36.0, 12.0), Sense::hover());
+                            ui.painter().rect_filled(
+                                Rect::from_center_size(r.center(), Vec2::new(22.0, 4.0)),
+                                CornerRadius::same(2),
+                                ws_col,
+                            );
+                        }
+                        ui.add_space(6.0);
+
+                        // Compact '+' New Tab button
+                        let (nt_rect, nt_resp) = ui.allocate_exact_size(Vec2::new(36.0, 34.0), Sense::click());
+                        let nt_bg = if nt_resp.hovered() { p.surface_hover } else { p.surface };
+                        ui.painter().rect_filled(nt_rect, CornerRadius::same(9), nt_bg);
+                        ui.painter().rect_stroke(nt_rect, CornerRadius::same(9), Stroke::new(1.0_f32, p.border), StrokeKind::Inside);
+                        ui.painter().text(nt_rect.center(), egui::Align2::CENTER_CENTER, "+", FontId::proportional(16.0), p.text);
+                        if nt_resp.clicked() {
+                            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+                        }
+
+                        ui.add_space(10.0);
+
+                        // Compact favicon list for all tabs in active workspace
+                        ScrollArea::vertical()
+                            .id_salt("compact_tabs_scroll")
+                            .max_height((ui.available_height() - 42.0).max(80.0))
+                            .show(ui, |ui| {
+                                for (idx, tab) in self.tabs.iter().enumerate() {
+                                    if tab.workspace_id != self.active_workspace_id {
+                                        continue;
+                                    }
+                                    let active = idx == self.active_tab;
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 36.0), Sense::click());
+                                    let fill = if active {
+                                        p.surface_active
+                                    } else if resp.hovered() {
+                                        p.surface_hover
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
+                                    if active {
+                                        let bar = Rect::from_min_size(
+                                            Pos2::new(rect.min.x + 1.0, rect.min.y + 8.0),
+                                            Vec2::new(3.0, rect.height() - 16.0),
+                                        );
+                                        ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent);
+                                    }
+                                    let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                                    ui.painter().circle_filled(rect.center(), 11.0, col);
+                                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(11.0), Color32::WHITE);
+                                    if resp.hovered() {
+                                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if resp.clicked() {
+                                        select_idx = Some(idx);
+                                    }
+                                    ui.add_space(3.0);
+                                }
+                            });
+                    });
+
+                    if let Some(i) = select_idx {
+                        self.select_tab(i, ctx);
+                    }
+                    return;
+                }
+
+                // Full Expanded Sidebar (Workspaces + Full Tab Names + Dock)
+                let mut switch_ws: Option<String> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                    for ws in &self.workspaces {
+                        let is_active = ws.id == self.active_workspace_id;
+                        let ws_color = Color32::from_rgb(ws.color_rgb[0], ws.color_rgb[1], ws.color_rgb[2]);
+                        let fill = if is_active {
+                            Color32::from_rgba_unmultiplied(ws_color.r(), ws_color.g(), ws_color.b(), 44)
+                        } else {
+                            p.surface
+                        };
+                        let stroke = if is_active {
+                            Stroke::new(1.0_f32, ws_color)
+                        } else {
+                            Stroke::new(1.0_f32, p.border)
+                        };
+                        Frame::new()
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(&ws.name)
+                                                .size(11.5)
+                                                .color(if is_active { p.text } else { p.text_muted }),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .clicked()
+                                {
+                                    switch_ws = Some(ws.id.clone());
+                                }
+                            });
+                    }
+                    if icon_button(ui, "+", 13.0, p, self.adding_workspace, "New Workspace").clicked() {
+                        self.adding_workspace = !self.adding_workspace;
+                    }
+                });
+
+                if self.adding_workspace {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut self.new_workspace_name)
+                                .hint_text("Workspace name…")
+                                .desired_width(140.0),
+                        );
+                        if (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                            || pill_chip(ui, "Add", p, true).clicked()
+                        {
+                            let name = self.new_workspace_name.trim().to_string();
+                            if !name.is_empty() {
+                                let id = format!("ws_{}", self.workspaces.len() + 1);
+                                let colors = [[14, 165, 233], [249, 115, 22], [236, 72, 153], [168, 85, 247]];
+                                let rgb = colors[self.workspaces.len() % colors.len()];
+                                self.workspaces.push(Workspace {
+                                    id: id.clone(),
+                                    name,
+                                    color_rgb: rgb,
+                                });
+                                self.new_workspace_name.clear();
+                                self.adding_workspace = false;
+                                switch_ws = Some(id);
+                            }
+                        }
+                    });
+                }
+
+                if let Some(ws_id) = switch_ws {
+                    self.switch_workspace(&ws_id, ctx);
+                }
+
+                ui.add_space(8.0);
+
+                // "+ New Tab" pill button
+                let new_tab_rect = ui.allocate_space(Vec2::new(ui.available_width(), 32.0)).1;
+                let nt_resp = ui.interact(new_tab_rect, ui.id().with("sidebar_new_tab"), Sense::click());
+                let nt_bg = if nt_resp.hovered() { p.surface_hover } else { p.surface };
+                ui.painter().rect_filled(new_tab_rect, CornerRadius::same(9), nt_bg);
+                ui.painter().rect_stroke(
+                    new_tab_rect,
+                    CornerRadius::same(9),
+                    Stroke::new(1.0_f32, p.border),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    Pos2::new(new_tab_rect.min.x + 12.0, new_tab_rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "+   New Tab",
+                    FontId::proportional(13.0),
+                    p.text,
+                );
+                ui.painter().text(
+                    Pos2::new(new_tab_rect.max.x - 10.0, new_tab_rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    "Ctrl+T",
+                    FontId::proportional(11.0),
+                    p.text_muted,
+                );
+                if nt_resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if nt_resp.clicked() {
+                    self.open_new_tab("aether://newtab".to_string(), false, ctx);
+                }
+
+                ui.add_space(10.0);
+
+                let pinned_indices: Vec<usize> = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.pinned && t.workspace_id == self.active_workspace_id)
+                    .map(|(i, _)| i)
+                    .collect();
+
+                if !pinned_indices.is_empty() {
+                    ui.label(RichText::new("PINNED").size(10.0).strong().color(p.text_muted));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for idx in pinned_indices {
+                            let tab = &self.tabs[idx];
+                            let active = idx == self.active_tab;
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 34.0), Sense::click());
+                            let fill = if active { p.surface_active } else if resp.hovered() { p.surface_hover } else { p.surface };
+                            ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+                            if active {
+                                ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5_f32, p.accent), StrokeKind::Inside);
+                            }
+                            let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                            ui.painter().circle_filled(rect.center(), 10.0, col);
+                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(11.0), Color32::WHITE);
+                            if resp.clicked() {
+                                select_idx = Some(idx);
+                            }
+                            if resp.secondary_clicked() {
+                                let pos = resp.interact_pointer_pos().unwrap_or(rect.center());
+                                self.tab_context_menu = Some((idx, Pos2::new(pos.x.clamp(12.0, panel_width - 176.0), pos.y)));
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("TABS").size(10.0).strong().color(p.text_muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(egui::Label::new(RichText::new("💤 Sleep").size(10.5).color(p.text_muted)).sense(Sense::click()))
+                            .on_hover_text("Hibernate inactive tabs to free RAM")
+                            .clicked()
+                        {
+                            self.hibernate_inactive_tabs();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+
+                ScrollArea::vertical()
+                    .id_salt("left_tabs_scroll")
+                    .max_height((ui.available_height() - 68.0).max(80.0))
+                    .show(ui, |ui| {
+                        for (idx, tab) in self.tabs.iter().enumerate() {
+                            if tab.pinned || tab.workspace_id != self.active_workspace_id {
+                                continue;
+                            }
+                            let active = idx == self.active_tab;
+                            let in_split = self.split_tab == Some(idx);
+                            let row_w = ui.available_width();
+                            let (row_rect, row_resp) =
+                                ui.allocate_exact_size(Vec2::new(row_w, 34.0), Sense::click());
+
+                            let close_rect = Rect::from_center_size(
+                                Pos2::new(row_rect.max.x - 16.0, row_rect.center().y),
+                                Vec2::new(20.0, 20.0),
+                            );
+                            let close_hovered = row_resp
+                                .hover_pos()
+                                .map(|pt| close_rect.contains(pt))
+                                .unwrap_or(false);
+
+                            let fill = if active {
+                                p.surface_active
+                            } else if row_resp.hovered() {
+                                p.surface_hover
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+
+                            ui.painter().rect_filled(row_rect, CornerRadius::same(9), fill);
+                            if active || in_split {
+                                let bar_col = if tab.is_private {
+                                    p.private_accent
+                                } else if active {
+                                    p.accent
+                                } else {
+                                    p.success
+                                };
+                                let accent_bar = Rect::from_min_size(
+                                    Pos2::new(row_rect.min.x + 2.0, row_rect.min.y + 7.0),
+                                    Vec2::new(3.0, row_rect.height() - 14.0),
+                                );
+                                ui.painter().rect_filled(accent_bar, CornerRadius::same(2), bar_col);
+                            }
+
+                            let badge_center = Pos2::new(row_rect.min.x + 20.0, row_rect.center().y);
+                            let (badge_char, badge_color) =
+                                site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                            ui.painter().circle_filled(badge_center, 9.5, badge_color);
+                            ui.painter().text(
+                                badge_center,
+                                egui::Align2::CENTER_CENTER,
+                                badge_char,
+                                FontId::proportional(10.5),
+                                Color32::WHITE,
+                            );
+
+                            let prefix = if tab.is_hibernated() { "💤 " } else { "" };
+                            let title = truncate(&format!("{prefix}{}", tab.title), 19);
+                            ui.painter().text(
+                                Pos2::new(row_rect.min.x + 36.0, row_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                title,
+                                FontId::proportional(13.0),
+                                if active { p.text } else { p.text_muted },
+                            );
+
+                            if row_resp.hovered() || active {
+                                if close_hovered {
+                                    ui.painter().rect_filled(close_rect, CornerRadius::same(5), p.border);
+                                }
+                                ui.painter().text(
+                                    close_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "×",
+                                    FontId::proportional(13.0),
+                                    if close_hovered { p.text } else { p.text_muted },
+                                );
+                            }
+
+                            if row_resp.hovered() {
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if row_resp.clicked() {
+                                if close_hovered {
+                                    close_idx = Some(idx);
+                                } else {
+                                    select_idx = Some(idx);
+                                }
+                            }
+                            if row_resp.secondary_clicked() {
+                                let pos = row_resp.interact_pointer_pos().unwrap_or(row_rect.center());
+                                self.tab_context_menu = Some((
+                                    idx,
+                                    Pos2::new(pos.x.clamp(12.0, panel_width - 176.0), pos.y),
+                                ));
+                            }
+
+                            ui.add_space(3.0);
+                        }
+                    });
+
+                if let Some(i) = select_idx {
+                    self.select_tab(i, ctx);
+                }
+                if let Some(i) = close_idx {
+                    self.close_tab(i);
+                }
+
+                // Bottom quick dock
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    Frame::new()
+                        .fill(p.sidebar_bg)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(6, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if icon_button(ui, "🕒", 13.0, p, false, "History (Ctrl+H)").clicked() {
+                                    self.open_new_tab("aether://history".to_string(), false, ctx);
+                                }
+                                if icon_button(ui, "★", 13.0, p, false, "Bookmarks (Ctrl+B)").clicked() {
+                                    self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
+                                }
+                                if icon_button(ui, "⬇", 13.0, p, false, "Downloads (Ctrl+J)").clicked() {
+                                    self.open_new_tab("aether://downloads".to_string(), false, ctx);
+                                }
+                                if icon_button(ui, "❖", 13.0, p, false, "Plugins & User Scripts").clicked() {
+                                    self.open_new_tab("aether://plugins".to_string(), false, ctx);
+                                }
+                                if icon_button(ui, "✎", 13.0, p, false, "Notes & Web Clipper").clicked() {
+                                    self.right_panel.open = true;
+                                    self.right_panel.active_tab = RightPanelTab::Notes;
+                                }
+                                if icon_button(ui, "⬒", 13.0, p, false, "Switch to Top Tabs").clicked() {
+                                    self.settings.tab_position = TabPosition::Top;
+                                    self.persist_settings(ctx);
+                                }
+                            });
+                        });
+                });
+            });
+    }
+
+    fn render_content(&mut self, ctx: &egui::Context) {
+        self.hovered_link = None;
+        let mut pending_nav: Option<(usize, String)> = None;
+        let mut focus_pane: Option<usize> = None;
+        let mut close_split = false;
+        let p = self.palette();
+
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new().fill(p.shell_bg).inner_margin(Margin {
+                    left: 4,
+                    right: 10,
+                    top: 0,
+                    bottom: 10,
+                }),
+            )
+            .show(ctx, |ui| {
+                if let Some(right_idx) = self
+                    .split_tab
+                    .filter(|&i| i < self.tabs.len() && i != self.active_tab)
+                {
+                    let total_w = ui.available_width();
+                    let left_w = ((total_w - 8.0) * self.split_ratio)
+                        .clamp(240.0, (total_w - 248.0).max(240.0));
+                    let right_w = (total_w - left_w - 8.0).max(200.0);
+                    let avail_h = ui.available_height();
+
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+
+                        ui.allocate_ui(Vec2::new(left_w, avail_h), |ui| {
+                            if let Some(url) =
+                                self.render_tab_pane(ui, self.active_tab, true, false, ctx)
+                            {
+                                pending_nav = Some((self.active_tab, url));
+                            }
+                        });
+
+                        let (div_rect, div_resp) =
+                            ui.allocate_exact_size(Vec2::new(8.0, avail_h), Sense::drag());
+                        if div_resp.hovered() || div_resp.dragged() {
+                            ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                            ui.painter().rect_filled(
+                                Rect::from_center_size(div_rect.center(), Vec2::new(3.0, 48.0)),
+                                CornerRadius::same(2),
+                                p.accent,
+                            );
+                        }
+                        if div_resp.dragged() {
+                            let delta = div_resp.drag_delta().x / total_w.max(1.0);
+                            self.split_ratio = (self.split_ratio + delta).clamp(0.25, 0.75);
+                        }
+
+                        ui.allocate_ui(Vec2::new(right_w, avail_h), |ui| {
+                            ui.vertical(|ui| {
+                                Frame::new()
+                                    .fill(p.surface)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 3))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(truncate(&self.tabs[right_idx].title, 34))
+                                                    .size(12.0)
+                                                    .color(p.text_muted),
+                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if icon_button(ui, "×", 12.0, p, false, "Close Split Pane").clicked() {
+                                                    close_split = true;
+                                                }
+                                                if icon_button(ui, "⇄", 12.5, p, false, "Focus / Swap Pane").clicked() {
+                                                    focus_pane = Some(right_idx);
+                                                }
+                                            });
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                                if let Some(url) =
+                                    self.render_tab_pane(ui, right_idx, false, true, ctx)
+                                {
+                                    pending_nav = Some((right_idx, url));
+                                }
+                            });
+                        });
+                    });
+                } else if let Some(url) =
+                    self.render_tab_pane(ui, self.active_tab, true, false, ctx)
+                {
+                    pending_nav = Some((self.active_tab, url));
+                }
+            });
+
+        if close_split {
+            self.split_tab = None;
+        }
+        if let Some(new_active) = focus_pane {
+            let old = self.active_tab;
+            self.active_tab = new_active;
+            self.split_tab = Some(old);
+            self.sync_address_bar();
+        }
+        if let Some((tab_idx, url)) = pending_nav {
+            let target = resolve_input(&url, self.search_engine());
+            self.navigate_tab(tab_idx, target, true, ctx);
+        }
+
+        if let Some(link) = &self.hovered_link {
+            egui::Area::new(egui::Id::new("link_preview_pill"))
+                .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(16.0, -16.0))
+                .show(ctx, |ui| {
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 235))
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(10, 5))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(truncate(link, 90))
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(226, 232, 240)),
+                            );
+                        });
+                });
+        }
+    }
+
+    fn render_tab_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab_idx: usize,
+        is_primary: bool,
+        is_secondary: bool,
+        ctx: &egui::Context,
+    ) -> Option<String> {
+        let p = self.palette();
+        let mut clicked_nav: Option<String> = None;
+        let border_col = if is_primary && self.split_tab.is_some() {
+            p.accent
+        } else {
+            p.border
+        };
+
+        Frame::new()
+            .fill(p.viewport_bg)
+            .stroke(Stroke::new(1.0_f32, border_col))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(1))
+            .show(ui, |ui| {
+                if is_primary {
+                    self.active_viewport_rect = ui.max_rect();
+                }
+                let url = self.tabs[tab_idx].url.clone();
+                if url.starts_with("aether://") {
+                    clicked_nav = self.render_internal_page(ui, &url, ctx);
+                    return;
+                }
+                if self.tabs[tab_idx].use_webview2 && !self.tabs[tab_idx].reader_mode {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(
+                            RichText::new(format!("⚡ WebView2 active: {}", domain_from_url(&url)))
+                                .size(13.0)
+                                .color(p.text_muted),
+                        );
+                    });
+                    return;
+                }
+
+                let raw_w = ui.available_width();
+                let viewport_w = self
+                    .devtools
+                    .viewport
+                    .max_width()
+                    .map(|m| m.min(raw_w))
+                    .unwrap_or(raw_w);
+
+                let tab = &mut self.tabs[tab_idx];
+                let reader_mode = tab.reader_mode;
+
+                match &mut tab.state {
+                    PageState::Hibernated => {
+                        ui.centered_and_justified(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(120.0);
+                                ui.label(RichText::new("💤  Tab Hibernated").size(18.0).strong().color(p.text));
+                                ui.label(RichText::new("Memory freed while inactive.").size(13.0).color(p.text_muted));
+                                ui.add_space(12.0);
+                                if pill_chip(ui, "Wake Tab", p, true).clicked() {
+                                    clicked_nav = Some(tab.url.clone());
+                                }
+                            });
+                        });
+                    }
+                    PageState::Loading(u) => {
+                        ui.centered_and_justified(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(120.0);
+                                ui.spinner();
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(format!("Loading {}", domain_from_url(u)))
+                                        .size(15.0)
+                                        .strong()
+                                        .color(p.text),
+                                );
+                                ui.label(RichText::new(u.as_str()).size(12.0).color(p.text_muted));
+                            });
+                        });
+                    }
+                    PageState::Error { url, message } => {
+                        ScrollArea::vertical().show(ui, |ui| {
+                            ui.add_space(90.0);
+                            ui.vertical_centered(|ui| {
+                                Frame::new()
+                                    .fill(p.surface)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(14))
+                                    .inner_margin(Margin::same(28))
+                                    .show(ui, |ui| {
+                                        ui.set_max_width(540.0);
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(
+                                                RichText::new("Unable to reach this page")
+                                                    .size(20.0)
+                                                    .strong()
+                                                    .color(p.text),
+                                            );
+                                            ui.add_space(6.0);
+                                            ui.label(RichText::new(url.as_str()).size(13.0).color(p.accent));
+                                            ui.add_space(14.0);
+                                            ui.label(
+                                                RichText::new(message.as_str())
+                                                    .size(12.5)
+                                                    .color(Color32::from_rgb(248, 113, 113)),
+                                            );
+                                            ui.add_space(18.0);
+                                            if pill_chip(ui, "↻  Try Again", p, true).clicked() {
+                                                clicked_nav = Some(url.clone());
+                                            }
+                                        });
+                                    });
+                            });
+                        });
+                    }
+                    PageState::Ready {
+                        doc,
+                        styled,
+                        cached_layout,
+                        textures,
+                        form_values,
+                    } => {
+                        if reader_mode {
+                            render_reader_mode(ui, p, &tab.title, &tab.url, doc);
+                            return;
+                        }
+
+                        let needs_relayout = cached_layout
+                            .as_ref()
+                            .map(|(w, _)| (*w - viewport_w).abs() > 2.0)
+                            .unwrap_or(true);
+                        if needs_relayout {
+                            let layout = layout_document(doc, styled, viewport_w);
+                            *cached_layout = Some((viewport_w, layout));
+                        }
+
+                        if let Some((_, layout)) = cached_layout.as_ref() {
+                            let salt = format!("page_scroll_{}_{}", tab.id, is_secondary);
+                            let mut scroll = ScrollArea::both()
+                                .id_salt(salt)
+                                .auto_shrink([false, false]);
+                            if tab.scroll_offset_y > 0.0 && is_primary {
+                                scroll = scroll.vertical_scroll_offset(tab.scroll_offset_y);
+                            }
+                            let output = scroll.show(ui, |ui| {
+                                let interaction =
+                                    paint_page(ui, layout, textures, form_values, viewport_w);
+                                if let Some(href) = interaction.hovered_link {
+                                    self.hovered_link = resolve_url(&tab.url, &href).or(Some(href));
+                                }
+                                if let Some(href) = interaction.clicked_link {
+                                    if let Some(resolved) = resolve_url(&tab.url, &href) {
+                                        clicked_nav = Some(resolved);
+                                    }
+                                }
+                                if let Some(form_url) = interaction.form_submit {
+                                    if let Some(resolved) = resolve_url(&tab.url, &form_url) {
+                                        clicked_nav = Some(resolved);
+                                    }
+                                }
+                            });
+                            tab.scroll_offset_y = output.state.offset.y;
+                        }
+                    }
+                    PageState::Internal => {}
+                }
+            });
+
+        clicked_nav
+    }
+
+    fn render_site_popover(&mut self, ctx: &egui::Context) {
+        if !self.show_site_popover {
+            return;
+        }
+        let active_url = self.tabs[self.active_tab].url.clone();
+        if active_url.starts_with("aether://") {
+            self.show_site_popover = false;
+            return;
+        }
+        let domain = domain_from_url(&active_url);
+        let p = self.palette();
+
+        let mut open = self.show_site_popover;
+        let mut reload_needed = false;
+
+        egui::Window::new(format!("🛡  {domain}"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_pos(Pos2::new(300.0, 96.0))
+            .frame(
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Blocked {} ads/trackers on this page",
+                        self.tabs[self.active_tab].blocked_count
+                    ))
+                    .size(12.5)
+                    .color(p.success),
+                );
+                ui.add_space(10.0);
+                if let Some(store) = &self.storage {
+                    let mut perm = store.get_site_permissions(&domain);
+                    let mut changed = false;
+                    changed |= ui.checkbox(&mut perm.adblock_enabled, "Ad & Tracker Shield for this site").changed();
+                    changed |= ui.checkbox(&mut perm.allow_images, "Allow Images").changed();
+                    changed |= ui.checkbox(&mut perm.allow_scripts, "Allow Scripts & Plugins").changed();
+                    if changed {
+                        let _ = store.save_site_permissions(&perm);
+                        reload_needed = true;
+                    }
+                }
+            });
+
+        self.show_site_popover = open;
+        if reload_needed {
+            self.reload_active(ctx);
+        }
+    }
+
+    fn render_command_palette(&mut self, ctx: &egui::Context) {
+        if !self.show_command_palette {
+            return;
+        }
+        let p = self.palette();
+        let q = self.palette_query.trim().to_ascii_lowercase();
+
+        let mut items: Vec<(String, String, CommandAction)> = vec![
+            ("New Tab".into(), "Ctrl+T".into(), CommandAction::NewTab),
+            ("New Private Tab".into(), "Ctrl+Shift+N".into(), CommandAction::NewPrivateTab),
+            ("Toggle Split-Screen".into(), "Ctrl+\\".into(), CommandAction::ToggleSplitScreen),
+            ("Toggle DevTools (DOM / Console / Network)".into(), "F12".into(), CommandAction::ToggleDevTools),
+            ("Open Gemini AI Sidebar".into(), "AI".into(), CommandAction::ToggleGemini),
+            ("Open Side Notes & Web Clipper".into(), "Notes".into(), CommandAction::ToggleNotes),
+            ("Open Bitwarden / Password Vault".into(), "Vault".into(), CommandAction::ToggleVault),
+            ("Toggle Reader Mode".into(), "Alt+R".into(), CommandAction::ToggleReaderMode),
+            ("Toggle Engine Mode (Rust / WebView2)".into(), "Dual-Mode".into(), CommandAction::ToggleEngineMode),
+            ("Take Window Screenshot".into(), "Ctrl+Shift+S".into(), CommandAction::TakeScreenshot),
+            ("Hibernate Inactive Tabs".into(), "Free RAM".into(), CommandAction::HibernateInactive),
+            ("Toggle Ad & Tracker Blocker".into(), if self.settings.adblock_enabled { "On" } else { "Off" }.into(), CommandAction::ToggleAdBlock),
+            ("Switch Tab Bar (Left / Top)".into(), "Layout".into(), CommandAction::ToggleTabPosition),
+            ("Cycle Theme".into(), self.settings.theme.name().into(), CommandAction::CycleTheme),
+            ("Open Downloads".into(), "Ctrl+J".into(), CommandAction::OpenUrl("aether://downloads".into())),
+            ("Open Plugins & User Scripts".into(), "Extensions".into(), CommandAction::OpenUrl("aether://plugins".into())),
+            ("Open History".into(), "Ctrl+H".into(), CommandAction::OpenUrl("aether://history".into())),
+            ("Open Bookmarks".into(), "Ctrl+B".into(), CommandAction::OpenUrl("aether://bookmarks".into())),
+            ("Open Settings".into(), "Preferences".into(), CommandAction::OpenUrl("aether://settings".into())),
+        ];
+
+        for ws in &self.workspaces {
+            items.push((
+                format!("Workspace: {}", ws.name),
+                "Switch".into(),
+                CommandAction::SwitchWorkspace(ws.id.clone()),
+            ));
+        }
+        for (i, tab) in self.tabs.iter().enumerate() {
+            items.push((
+                format!("Tab: {}", tab.title),
+                domain_from_url(&tab.url),
+                CommandAction::SwitchTab(i),
+            ));
+        }
+
+        let filtered: Vec<(String, String, CommandAction)> = items
+            .into_iter()
+            .filter(|(label, meta, _)| {
+                q.is_empty()
+                    || label.to_ascii_lowercase().contains(&q)
+                    || meta.to_ascii_lowercase().contains(&q)
+            })
+            .take(10)
+            .collect();
+
+        if self.palette_selected >= filtered.len() {
+            self.palette_selected = 0;
+        }
+
+        let mut execute_idx: Option<usize> = None;
+        ctx.input(|i| {
+            if i.key_pressed(Key::ArrowDown) && !filtered.is_empty() {
+                self.palette_selected = (self.palette_selected + 1) % filtered.len();
+            }
+            if i.key_pressed(Key::ArrowUp) && !filtered.is_empty() {
+                self.palette_selected =
+                    (self.palette_selected + filtered.len() - 1) % filtered.len();
+            }
+            if i.key_pressed(Key::Enter) && !filtered.is_empty() {
+                execute_idx = Some(self.palette_selected);
+            }
+        });
+
+        egui::Area::new(egui::Id::new("command_palette_modal"))
+            .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 90.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.5_f32, p.accent))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(560.0);
+                        let resp = ui.add_sized(
+                            Vec2::new(532.0, 30.0),
+                            TextEdit::singleline(&mut self.palette_query)
+                                .frame(false)
+                                .font(FontId::proportional(15.0))
+                                .hint_text("Type a command, workspace, or tab name…"),
+                        );
+                        resp.request_focus();
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        for (idx, (label, meta, _)) in filtered.iter().enumerate() {
+                            let selected = idx == self.palette_selected;
+                            let (rect, row_resp) =
+                                ui.allocate_exact_size(Vec2::new(532.0, 32.0), Sense::click());
+                            if selected || row_resp.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    CornerRadius::same(8),
+                                    if selected { p.accent_soft } else { p.surface_hover },
+                                );
+                            }
+                            ui.painter().text(
+                                Pos2::new(rect.min.x + 10.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(13.0),
+                                p.text,
+                            );
+                            ui.painter().text(
+                                Pos2::new(rect.max.x - 10.0, rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                meta,
+                                FontId::proportional(11.5),
+                                p.text_muted,
+                            );
+                            if row_resp.clicked() {
+                                execute_idx = Some(idx);
+                            }
+                        }
+                    });
+            });
+
+        if let Some(idx) = execute_idx {
+            if let Some((_, _, action)) = filtered.into_iter().nth(idx) {
+                self.show_command_palette = false;
+                match action {
+                    CommandAction::SwitchTab(i) => self.select_tab(i, ctx),
+                    CommandAction::NewTab => self.open_new_tab("aether://newtab".into(), false, ctx),
+                    CommandAction::NewPrivateTab => self.open_new_tab("aether://newtab".into(), true, ctx),
+                    CommandAction::ToggleSplitScreen => self.toggle_split_screen(ctx),
+                    CommandAction::ToggleDevTools => self.devtools.open = !self.devtools.open,
+                    CommandAction::ToggleGemini => {
+                        self.right_panel.open = true;
+                        self.right_panel.active_tab = RightPanelTab::Gemini;
+                    }
+                    CommandAction::ToggleNotes => {
+                        self.right_panel.open = true;
+                        self.right_panel.active_tab = RightPanelTab::Notes;
+                    }
+                    CommandAction::ToggleVault => {
+                        self.right_panel.open = true;
+                        self.right_panel.active_tab = RightPanelTab::Vault;
+                    }
+                    CommandAction::ToggleReaderMode => {
+                        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                            tab.reader_mode = !tab.reader_mode;
+                        }
+                    }
+                    CommandAction::ToggleEngineMode => self.toggle_active_engine_mode(ctx),
+                    CommandAction::TakeScreenshot => self.take_screenshot(ctx),
+                    CommandAction::HibernateInactive => self.hibernate_inactive_tabs(),
+                    CommandAction::ToggleAdBlock => {
+                        self.settings.adblock_enabled = !self.settings.adblock_enabled;
+                        self.persist_settings(ctx);
+                    }
+                    CommandAction::ToggleTabPosition => {
+                        self.settings.tab_position = match self.settings.tab_position {
+                            TabPosition::Left => TabPosition::Top,
+                            TabPosition::Top => TabPosition::Left,
+                        };
+                        self.persist_settings(ctx);
+                    }
+                    CommandAction::CycleTheme => self.cycle_theme(ctx),
+                    CommandAction::OpenUrl(u) => self.open_new_tab(u, false, ctx),
+                    CommandAction::SwitchWorkspace(ws) => self.switch_workspace(&ws, ctx),
+                }
+            }
+        }
+    }
+
+    fn render_suggestions_dropdown(&mut self, ctx: &egui::Context) {
+        // Trigger debounced live search suggestions fetch (180ms after typing)
+        if let Some(typed_at) = self.last_typed_at {
+            if typed_at.elapsed().as_millis() >= 180 {
+                self.last_typed_at = None;
+                let q = self.address_input.trim().to_string();
+                if q.len() >= 2 && q != self.last_suggest_query && !q.starts_with("aether://") {
+                    self.last_suggest_query = q.clone();
+                    self.suggest_request_id += 1;
+                    let req_id = self.suggest_request_id;
+                    let http = self.http.clone();
+                    let engine = self.search_engine();
+                    let tx = self.tx.clone();
+                    let egui_ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let items = http.fetch_search_suggestions(&q, engine);
+                        let _ = tx.send(WorkerEvent::Suggestions {
+                            request_id: req_id,
+                            items,
+                        });
+                        egui_ctx.request_repaint();
+                    });
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
+
+        if !self.show_suggestions || self.address_bar_rect == Rect::NOTHING {
+            return;
+        }
+
+        let q = self.address_input.trim();
+        if q.len() < 2 {
+            return;
+        }
+
+        // Blend up to 3 local history matches + live search suggestions
+        let mut combined: Vec<(bool, String, String)> = Vec::new(); // (is_history, display, target)
+        if let Some(store) = &self.storage {
+            if let Ok(hist) = store.search_history(q, 3) {
+                for h in hist {
+                    combined.push((true, format!("{}  —  {}", truncate(&h.title, 34), truncate(&h.url, 42)), h.url));
+                }
+            }
+        }
+        for s in &self.suggestions {
+            if !combined.iter().any(|(_, _, t)| t.eq_ignore_ascii_case(s)) {
+                combined.push((false, s.clone(), s.clone()));
+            }
+        }
+
+        if combined.is_empty() {
+            return;
+        }
+
+        let p = self.palette();
+        let drop_pos = Pos2::new(self.address_bar_rect.min.x, self.address_bar_rect.max.y + 4.0);
+        let drop_w = self.address_bar_rect.width().max(320.0);
+        let mut clicked_target: Option<String> = None;
+
+        egui::Area::new(egui::Id::new("omnibox_suggestions_dropdown"))
+            .fixed_pos(drop_pos)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(drop_w - 12.0);
+                        for (idx, (is_hist, display, target)) in combined.iter().enumerate() {
+                            let is_sel = self.selected_suggestion == Some(idx);
+                            let (rect, resp) = ui.allocate_exact_size(
+                                Vec2::new(drop_w - 14.0, 30.0),
+                                Sense::click(),
+                            );
+                            if is_sel || resp.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    CornerRadius::same(7),
+                                    if is_sel { p.accent_soft } else { p.surface_hover },
+                                );
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            let icon = if *is_hist { "🕒" } else { "⌕" };
+                            ui.painter().text(
+                                Pos2::new(rect.min.x + 10.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                format!("{icon}   {display}"),
+                                FontId::proportional(13.0),
+                                p.text,
+                            );
+                            if resp.clicked() {
+                                clicked_target = Some(target.clone());
+                            }
+                        }
+                    });
+            });
+
+        if let Some(target) = clicked_target {
+            self.show_suggestions = false;
+            self.selected_suggestion = None;
+            self.navigate_active(&target, ctx);
+        }
+    }
+
+    fn render_tab_context_menu(&mut self, ctx: &egui::Context) {
+        let Some((idx, pos)) = self.tab_context_menu else {
+            return;
+        };
+        if idx >= self.tabs.len() {
+            self.tab_context_menu = None;
+            return;
+        }
+        let p = self.palette();
+        let is_pinned = self.tabs[idx].pinned;
+        let mut close_menu = false;
+        let mut action: Option<&str> = None;
+
+        let menu_w: f32 = 164.0;
+        let screen = ctx.screen_rect();
+        let clamped_pos = Pos2::new(
+            pos.x.clamp(8.0, (238.0_f32 - menu_w - 8.0).max(8.0)),
+            pos.y.clamp(48.0, (screen.max.y - 165.0).max(48.0)),
+        );
+
+        let area_resp = egui::Area::new(egui::Id::new("tab_context_menu_area"))
+            .fixed_pos(clamped_pos)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_width(menu_w);
+                        let items = [
+                            (if is_pinned { "Unpin Tab" } else { "Pin Tab" }, "pin"),
+                            ("Split-Screen", "split"),
+                            ("Hibernate Tab", "hibernate"),
+                            ("Close Tab", "close"),
+                        ];
+                        for (label, id) in items {
+                            if id == "close" {
+                                ui.separator();
+                            }
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(menu_w - 4.0, 28.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(rect, CornerRadius::same(6), p.surface_hover);
+                                ctx.set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            let col = if id == "close" {
+                                Color32::from_rgb(248, 113, 113)
+                            } else {
+                                p.text
+                            };
+                            ui.painter().text(
+                                Pos2::new(rect.min.x + 10.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(12.5),
+                                col,
+                            );
+                            if resp.clicked() {
+                                action = Some(id);
+                                close_menu = true;
+                            }
+                        }
+                    });
+            });
+
+        // Close on Escape or clicking outside menu
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close_menu = true;
+        }
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(pt) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !area_resp.response.rect.contains(pt) {
+                    close_menu = true;
+                }
+            }
+        }
+
+        if let Some(act) = action {
+            match act {
+                "pin" => {
+                    self.tabs[idx].pinned = !self.tabs[idx].pinned;
+                    self.persist_session();
+                }
+                "split" => {
+                    if idx != self.active_tab {
+                        if self.tabs[idx].is_hibernated() {
+                            let url = self.tabs[idx].url.clone();
+                            if self.tabs[idx].use_webview2 {
+                                self.tabs[idx].state = PageState::Internal;
+                                let tid = self.tabs[idx].id;
+                                self.webview_host.navigate(tid, &url);
+                            } else {
+                                self.start_fetch(idx, url, ctx);
+                            }
+                        }
+                        self.split_tab = Some(idx);
+                    }
+                }
+                "hibernate" => {
+                    if idx != self.active_tab {
+                        self.tabs[idx].hibernate();
+                        self.webview_host.close_tab(self.tabs[idx].id);
+                    }
+                }
+                "close" => self.close_tab(idx),
+                _ => {}
+            }
+        }
+
+        if close_menu {
+            self.tab_context_menu = None;
+        }
+    }
+
+    fn render_toast(&mut self, ctx: &egui::Context) {
+        let show = self
+            .toast
+            .as_ref()
+            .map(|(_, t)| t.elapsed().as_secs_f32() < 3.5)
+            .unwrap_or(false);
+        if !show {
+            self.toast = None;
+            return;
+        }
+        if let Some((msg, _)) = &self.toast {
+            let p = self.palette();
+            egui::Area::new(egui::Id::new("aether_toast"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-18.0, -18.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    Frame::new()
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.2_f32, p.accent))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(14, 8))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(msg).size(12.5).color(p.text));
+                        });
+                });
+        }
+    }
+
+    fn render_internal_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        page: &str,
+        ctx: &egui::Context,
+    ) -> Option<String> {
+        let mut nav: Option<String> = None;
+        let p = self.palette();
+
+        match page {
+            "aether://newtab" => {
+                if self.settings.new_tab_mode == NewTabMode::Blank {
+                    return None;
+                }
+                ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(90.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("◆  AETHER").size(36.0).strong().color(p.text));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Pure Rust Engine  •  Boa JS  •  {} Shield Rules  •  {} Blocked",
+                                self.adblocker.rule_count(),
+                                self.total_blocked
+                            ))
+                            .size(12.5)
+                            .color(p.text_muted),
+                        );
+                        ui.add_space(26.0);
+
+                        let search_w = (ui.available_width() * 0.56).clamp(320.0, 620.0);
+                        let engine_name = self.search_engine().name();
+                        let search_id = ui.id().with("newtab_search");
+                        let focused = ctx.memory(|m| m.has_focus(search_id));
+
+                        Frame::new()
+                            .fill(p.surface)
+                            .stroke(Stroke::new(
+                                if focused { 1.5_f32 } else { 1.0_f32 },
+                                if focused { p.accent } else { p.border },
+                            ))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::symmetric(16, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(search_w);
+                                ui.horizontal_centered(|ui| {
+                                    ui.label(RichText::new("⌕").size(16.0).color(p.text_muted));
+                                    ui.add_space(6.0);
+                                    let resp = ui.add_sized(
+                                        Vec2::new((search_w - 90.0).max(160.0), 26.0),
+                                        TextEdit::singleline(&mut self.newtab_query)
+                                            .id(search_id)
+                                            .frame(false)
+                                            .font(FontId::proportional(15.0))
+                                            .hint_text(format!("Search {engine_name} or type a URL…")),
+                                    );
+                                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                        let q = std::mem::take(&mut self.newtab_query);
+                                        if !q.trim().is_empty() {
+                                            nav = Some(q);
+                                        }
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(RichText::new(engine_name).size(11.5).color(p.accent));
+                                    });
+                                });
+                            });
+
+                        ui.add_space(30.0);
+
+                        let cards = [
+                            ("Y", "YouTube", "youtube.com", "https://www.youtube.com", Color32::from_rgb(239, 68, 68)),
+                            ("G", "Google", "google.com", "https://www.google.com", Color32::from_rgb(66, 133, 244)),
+                            ("W", "Wikipedia", "en.wikipedia.org", "https://en.wikipedia.org/wiki/Rust_(programming_language)", Color32::from_rgb(14, 165, 233)),
+                            ("H", "Hacker News", "news.ycombinator.com", "https://news.ycombinator.com", Color32::from_rgb(249, 115, 22)),
+                        ];
+                        let card_w = 148.0;
+                        let total_w = card_w * 4.0 + 12.0 * 3.0;
+                        ui.horizontal(|ui| {
+                            ui.add_space(((ui.available_width() - total_w) * 0.5).max(8.0));
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            for (letter, title, domain, target, color) in cards {
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(Vec2::new(card_w, 84.0), Sense::click());
+                                let fill = if resp.hovered() { p.surface_hover } else { p.surface };
+                                ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    CornerRadius::same(12),
+                                    Stroke::new(1.0_f32, if resp.hovered() { p.accent } else { p.border }),
+                                    StrokeKind::Inside,
+                                );
+                                let icon_center = Pos2::new(rect.min.x + 26.0, rect.min.y + 28.0);
+                                ui.painter().circle_filled(icon_center, 14.0, color);
+                                ui.painter().text(
+                                    icon_center,
+                                    egui::Align2::CENTER_CENTER,
+                                    letter,
+                                    FontId::proportional(13.0),
+                                    Color32::WHITE,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(rect.min.x + 14.0, rect.min.y + 52.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    title,
+                                    FontId::proportional(13.0),
+                                    p.text,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(rect.min.x + 14.0, rect.min.y + 69.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    domain,
+                                    FontId::proportional(11.0),
+                                    p.text_muted,
+                                );
+                                if resp.hovered() {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    nav = Some(target.to_string());
+                                }
+                            }
+                        });
+
+                        if self.settings.new_tab_mode == NewTabMode::Dashboard {
+                            ui.add_space(30.0);
+                            if let Some(store) = &self.storage {
+                                if let Ok(bookmarks) = store.list_bookmarks() {
+                                    if !bookmarks.is_empty() {
+                                        ui.label(RichText::new("BOOKMARKS").size(11.0).strong().color(p.text_muted));
+                                        ui.add_space(8.0);
+                                        for bm in bookmarks.iter().take(8) {
+                                            if ui.link(&bm.title).clicked() {
+                                                nav = Some(bm.url.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+            "aether://downloads" => {
+                ScrollArea::vertical().show(ui, |ui| {
+                    Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
+                        ui.label(RichText::new("Download Manager").size(22.0).strong().color(p.text));
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                TextEdit::singleline(&mut self.download_url_input)
+                                    .hint_text("Enter direct file URL to download…")
+                                    .desired_width(420.0),
+                            );
+                            if pill_chip(ui, "⬇ Download", p, true).clicked()
+                                && !self.download_url_input.trim().is_empty()
+                            {
+                                let url = std::mem::take(&mut self.download_url_input);
+                                self.start_download(url, ctx);
+                                self.show_toast("Download started…");
+                            }
+                            if pill_chip(ui, "Clear List", p, false).clicked() {
+                                if let Some(store) = &self.storage {
+                                    let _ = store.clear_downloads();
+                                }
+                            }
+                        });
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        if let Some(store) = &self.storage {
+                            let list = store.list_downloads().unwrap_or_default();
+                            if list.is_empty() {
+                                ui.label(RichText::new("No downloads yet.").color(p.text_muted));
+                            }
+                            for dl in list {
+                                Frame::new()
+                                    .fill(p.surface)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::same(12))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&dl.filename).strong());
+                                            ui.label(RichText::new(format!("{} KB", dl.bytes_received / 1024)).color(p.text_muted));
+                                            ui.label(RichText::new(&dl.status).color(p.success));
+                                        });
+                                        ui.label(RichText::new(&dl.save_path).size(11.5).color(p.text_muted));
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        }
+                    });
+                });
+            }
+            "aether://plugins" => {
+                ScrollArea::vertical().show(ui, |ui| {
+                    Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
+                        ui.label(RichText::new("Plugins & Custom User Scripts").size(22.0).strong().color(p.text));
+                        ui.label(
+                            RichText::new(format!("Plugins folder: {}", self.plugin_host.plugins_dir.display()))
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                        ui.add_space(14.0);
+
+                        // Installed Plugins
+                        ui.label(RichText::new("INSTALLED PLUGINS").size(11.0).strong().color(p.accent));
+                        ui.add_space(6.0);
+                        let mut toggle_id = None;
+                        for plugin in &self.plugin_host.plugins {
+                            Frame::new()
+                                .fill(p.surface)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::same(14))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(640.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&plugin.name).strong().size(14.0));
+                                        ui.label(RichText::new(format!("v{}", plugin.version)).size(11.5).color(p.text_muted));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if pill_chip(
+                                                ui,
+                                                if plugin.enabled { "Enabled" } else { "Disabled" },
+                                                p,
+                                                plugin.enabled,
+                                            )
+                                            .clicked()
+                                            {
+                                                toggle_id = Some(plugin.id.clone());
+                                            }
+                                        });
+                                    });
+                                    ui.label(RichText::new(&plugin.description).size(12.5).color(p.text_muted));
+                                });
+                            ui.add_space(6.0);
+                        }
+                        if let Some(id) = toggle_id {
+                            self.plugin_host.toggle_plugin(&id);
+                        }
+
+                        ui.add_space(18.0);
+                        ui.separator();
+                        ui.add_space(14.0);
+
+                        // Custom User Scripts
+                        ui.label(RichText::new("CUSTOM USER SCRIPTS (BOA JS)").size(11.0).strong().color(p.accent));
+                        ui.add_space(8.0);
+                        Frame::new()
+                            .fill(p.surface)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                ui.set_max_width(640.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(TextEdit::singleline(&mut self.new_script_name).hint_text("Script name").desired_width(180.0));
+                                    ui.add(TextEdit::singleline(&mut self.new_script_pattern).hint_text("Match URL (e.g. * or *.wikipedia.org)").desired_width(240.0));
+                                });
+                                ui.add_space(6.0);
+                                ui.add_sized(
+                                    Vec2::new(612.0, 72.0),
+                                    TextEdit::multiline(&mut self.new_script_code).font(FontId::monospace(12.0)),
+                                );
+                                ui.add_space(6.0);
+                                if pill_chip(ui, "Save User Script", p, true).clicked()
+                                    && !self.new_script_name.trim().is_empty()
+                                {
+                                    if let Some(store) = &self.storage {
+                                        let _ = store.save_user_script(
+                                            &self.new_script_name,
+                                            &self.new_script_pattern,
+                                            &self.new_script_code,
+                                            true,
+                                        );
+                                        self.new_script_name.clear();
+                                        self.show_toast("User script saved");
+                                    }
+                                }
+                            });
+
+                        ui.add_space(10.0);
+                        if let Some(store) = &self.storage {
+                            for script in store.list_user_scripts().unwrap_or_default() {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&script.name).strong());
+                                    ui.label(RichText::new(format!("[{}]", script.match_pattern)).color(p.accent));
+                                    if pill_chip(ui, "Delete", p, false).clicked() {
+                                        let _ = store.delete_user_script(script.id);
+                                    }
+                                });
+                            }
+                        }
+                    });
+                });
+            }
+            "aether://history" => {
+                ScrollArea::vertical().show(ui, |ui| {
+                    Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Browsing History").size(22.0).strong().color(p.text));
+                            ui.add_space(16.0);
+                            ui.add(
+                                TextEdit::singleline(&mut self.history_search)
+                                    .hint_text("Search history…")
+                                    .desired_width(260.0),
+                            );
+                            if pill_chip(ui, "Clear History", p, false).clicked() {
+                                if let Some(store) = &self.storage {
+                                    let _ = store.clear_history();
+                                }
+                            }
+                        });
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        if let Some(store) = &self.storage {
+                            let entries = if self.history_search.trim().is_empty() {
+                                store.recent_history(100).unwrap_or_default()
+                            } else {
+                                store.search_history(&self.history_search, 100).unwrap_or_default()
+                            };
+                            if entries.is_empty() {
+                                ui.label(RichText::new("No history entries yet.").color(p.text_muted));
+                            }
+                            for entry in entries {
+                                ui.horizontal(|ui| {
+                                    if ui.link(RichText::new(&entry.title).size(13.5)).clicked() {
+                                        nav = Some(entry.url.clone());
+                                    }
+                                    ui.label(RichText::new(&entry.url).color(p.text_muted).size(12.0));
+                                });
+                                ui.add_space(4.0);
+                            }
+                        }
+                    });
+                });
+            }
+            "aether://bookmarks" => {
+                ScrollArea::vertical().show(ui, |ui| {
+                    Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
+                        ui.label(RichText::new("Bookmarks").size(22.0).strong().color(p.text));
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        let mut remove_url = None;
+                        if let Some(store) = &self.storage {
+                            let list = store.list_bookmarks().unwrap_or_default();
+                            if list.is_empty() {
+                                ui.label(
+                                    RichText::new("No bookmarks saved yet. Click ☆ in the address bar to bookmark a page.")
+                                        .color(p.text_muted),
+                                );
+                            }
+                            for bm in list {
+                                ui.horizontal(|ui| {
+                                    if ui.link(RichText::new(&bm.title).size(13.5)).clicked() {
+                                        nav = Some(bm.url.clone());
+                                    }
+                                    ui.label(RichText::new(&bm.url).color(p.text_muted).size(12.0));
+                                    if pill_chip(ui, "Remove", p, false).clicked() {
+                                        remove_url = Some(bm.url.clone());
+                                    }
+                                });
+                                ui.add_space(4.0);
+                            }
+                        }
+                        if let Some(u) = remove_url {
+                            if let Some(store) = &self.storage {
+                                let _ = store.remove_bookmark(&u);
+                            }
+                        }
+                    });
+                });
+            }
+            "aether://settings" => {
+                ScrollArea::vertical().show(ui, |ui| {
+                    Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
+                        ui.label(RichText::new("Aether Settings").size(22.0).strong().color(p.text));
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(16.0);
+
+                        let mut changed = false;
+                        let mut switch_to_profile: Option<String> = None;
+
+                        // Card 1: Appearance & Layout
+                        Frame::new()
+                            .fill(p.surface)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(20))
+                            .show(ui, |ui| {
+                                ui.set_max_width(660.0);
+                                ui.label(RichText::new("APPEARANCE & LAYOUT").size(11.0).strong().color(p.accent));
+                                ui.add_space(10.0);
+
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Theme Preset:").strong());
+                                    for &preset in ThemePreset::all() {
+                                        changed |= ui
+                                            .selectable_value(&mut self.settings.theme, preset, preset.name())
+                                            .changed();
+                                    }
+                                });
+
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Tab Bar Position:").strong());
+                                    changed |= ui
+                                        .selectable_value(&mut self.settings.tab_position, TabPosition::Left, "Left Sidebar")
+                                        .changed();
+                                    changed |= ui
+                                        .selectable_value(&mut self.settings.tab_position, TabPosition::Top, "Top Bar")
+                                        .changed();
+                                });
+
+                                ui.add_space(8.0);
+                                changed |= ui
+                                    .checkbox(&mut self.settings.show_address_bar, "Always show Address Bar (Ctrl+Shift+B)")
+                                    .changed();
+
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("New Tab Page:").strong());
+                                    changed |= ui.selectable_value(&mut self.settings.new_tab_mode, NewTabMode::InstantSearch, "Instant Search").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.new_tab_mode, NewTabMode::Dashboard, "Dashboard").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.new_tab_mode, NewTabMode::Blank, "Blank").changed();
+                                });
+
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Default Search Engine:").strong());
+                                    changed |= ui.selectable_value(&mut self.settings.search_engine, SearchEnginePref::Brave, "Brave Search").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.search_engine, SearchEnginePref::Google, "Google").changed();
+                                });
+                            });
+
+                        ui.add_space(14.0);
+
+                        // Card 2: Gemini AI & Antigravity MCP Control
+                        Frame::new()
+                            .fill(p.surface)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(20))
+                            .show(ui, |ui| {
+                                ui.set_max_width(660.0);
+                                ui.label(RichText::new("GEMINI AI & ANTIGRAVITY CONTROL").size(11.0).strong().color(p.accent));
+                                ui.add_space(10.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Gemini API Key:").strong());
+                                    changed |= ui
+                                        .add(
+                                            TextEdit::singleline(&mut self.settings.gemini_api_key)
+                                                .password(true)
+                                                .desired_width(320.0)
+                                                .hint_text("Paste key from Google AI Studio (or use GEMINI_API_KEY)"),
+                                        )
+                                        .changed();
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Gemini Model:").strong());
+                                    changed |= ui
+                                        .add(TextEdit::singleline(&mut self.settings.gemini_model).desired_width(220.0))
+                                        .changed();
+                                });
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Antigravity Local MCP Server: http://127.0.0.1:{}/mcp  ({})",
+                                        self.mcp_handle.port,
+                                        if self.mcp_handle.running { "Running" } else { "Stopped" }
+                                    ))
+                                    .size(12.5)
+                                    .color(p.success),
+                                );
+                            });
+
+                        ui.add_space(14.0);
+
+                        // Card 3: Encrypted Google Drive Sync & Profiles
+                        Frame::new()
+                            .fill(p.surface)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(20))
+                            .show(ui, |ui| {
+                                ui.set_max_width(660.0);
+                                ui.label(RichText::new("GOOGLE DRIVE ENCRYPTED SYNC & PROFILES").size(11.0).strong().color(p.success));
+                                ui.add_space(10.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Sync Folder:").strong());
+                                    changed |= ui
+                                        .add(TextEdit::singleline(&mut self.settings.sync_folder).desired_width(340.0))
+                                        .changed();
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Sync Passphrase:").strong());
+                                    ui.add(
+                                        TextEdit::singleline(&mut self.sync_passphrase)
+                                            .password(true)
+                                            .desired_width(220.0)
+                                            .hint_text("AES-256-GCM passphrase"),
+                                    );
+                                    if pill_chip(ui, "Export Sync", p, true).clicked() {
+                                        if self.sync_passphrase.trim().is_empty() {
+                                            self.show_toast("Enter a sync passphrase first");
+                                        } else if let Some(store) = &self.storage {
+                                            let path = PathBuf::from(&self.settings.sync_folder).join("aether_sync.enc");
+                                            match export_encrypted_sync(store, &self.workspaces, &self.sync_passphrase, &path) {
+                                                Ok(n) => self.show_toast(format!("Encrypted {n} items to {}", path.display())),
+                                                Err(e) => self.show_toast(format!("Sync export failed: {e}")),
+                                            }
+                                        }
+                                    }
+                                    if pill_chip(ui, "Import Sync", p, false).clicked() {
+                                        if self.sync_passphrase.trim().is_empty() {
+                                            self.show_toast("Enter a sync passphrase first");
+                                        } else if let Some(store) = &self.storage {
+                                            let path = PathBuf::from(&self.settings.sync_folder).join("aether_sync.enc");
+                                            match import_encrypted_sync(store, &self.sync_passphrase, &path) {
+                                                Ok(bundle) => {
+                                                    self.workspaces = bundle.workspaces;
+                                                    self.show_toast(format!(
+                                                        "Synced {} bookmarks & {} notes",
+                                                        bundle.bookmarks.len(),
+                                                        bundle.notes.len()
+                                                    ));
+                                                }
+                                                Err(e) => self.show_toast(format!("Sync import failed: {e}")),
+                                            }
+                                        }
+                                    }
+                                });
+
+                                ui.add_space(12.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Profiles:").strong());
+                                    let current = self
+                                        .storage
+                                        .as_ref()
+                                        .map(|s| s.profile_name.clone())
+                                        .unwrap_or_else(|| "Default".into());
+                                    for prof in Storage::list_profiles() {
+                                        let is_cur = prof.eq_ignore_ascii_case(&current);
+                                        if pill_chip(ui, &prof, p, is_cur).clicked() && !is_cur {
+                                            switch_to_profile = Some(prof);
+                                        }
+                                    }
+                                    ui.add(TextEdit::singleline(&mut self.new_profile_name).hint_text("New profile…").desired_width(120.0));
+                                    if pill_chip(ui, "+ Create", p, false).clicked() && !self.new_profile_name.trim().is_empty() {
+                                        let name = std::mem::take(&mut self.new_profile_name);
+                                        switch_to_profile = Some(name);
+                                    }
+                                });
+                            });
+
+                        ui.add_space(14.0);
+
+                        // Card 4: Privacy & Power Features
+                        Frame::new()
+                            .fill(p.surface)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(20))
+                            .show(ui, |ui| {
+                                ui.set_max_width(660.0);
+                                ui.label(RichText::new("PRIVACY & POWER FEATURES").size(11.0).strong().color(p.accent));
+                                ui.add_space(10.0);
+
+                                changed |= ui
+                                    .checkbox(
+                                        &mut self.settings.adblock_enabled,
+                                        format!(
+                                            "Native Ad & Tracker Blocker ({} rules • {} blocked)",
+                                            self.adblocker.rule_count(),
+                                            self.total_blocked
+                                        ),
+                                    )
+                                    .changed();
+                                changed |= ui
+                                    .checkbox(&mut self.settings.block_third_party_cookies, "Block Third-Party Cookies by Default")
+                                    .changed();
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("DNS-over-HTTPS (DoH):").strong());
+                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Off, "System").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Cloudflare, "Cloudflare").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Quad9, "Quad9").changed();
+                                    changed |= ui.selectable_value(&mut self.settings.doh_provider, DohPref::Google, "Google").changed();
+                                });
+                                ui.add_space(6.0);
+                                changed |= ui
+                                    .checkbox(
+                                        &mut self.settings.default_engine_webview2,
+                                        "Use ⚡ WebView2 as default engine (switch any tab to 🦀 Rust anytime)",
+                                    )
+                                    .changed();
+                                ui.add_space(6.0);
+                                changed |= ui
+                                    .checkbox(
+                                        &mut self.settings.sidebar_auto_collapse,
+                                        "Compact favicon left sidebar (auto-expands on hover)",
+                                    )
+                                    .changed();
+                                ui.add_space(6.0);
+                                changed |= ui
+                                    .checkbox(
+                                        &mut self.settings.auto_webview2,
+                                        "Auto-use WebView2 Mode for YouTube, Gmail, Discord, GitHub & heavy web apps",
+                                    )
+                                    .changed();
+                                ui.add_space(6.0);
+                                changed |= ui
+                                    .checkbox(
+                                        &mut self.settings.vim_navigation,
+                                        "Vim-style keyboard navigation (j/k scroll, Shift+H/L back/fwd, / focus URL)",
+                                    )
+                                    .changed();
+                            });
+
+                        if changed {
+                            self.persist_settings(ctx);
+                        }
+                        if let Some(prof) = switch_to_profile {
+                            self.switch_profile(&prof, ctx);
+                        }
+                    });
+                });
+            }
+            _ => {}
+        }
+
+        nav
+    }
+}
+
+impl eframe::App for AetherApp {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.poll_worker_and_mcp(ctx);
+        self.handle_shortcuts(ctx);
+        self.handle_frameless_resize(ctx);
+        self.render_custom_titlebar(ctx);
+        self.render_address_bar(ctx);
+        self.render_left_sidebar(ctx);
+
+        // Right Productivity Drawer (Gemini AI, Notes, Bitwarden Vault)
+        let p = self.palette();
+        let has_key = self.has_gemini_key();
+        if let Some(action) = render_right_drawer(
+            ctx,
+            p,
+            &mut self.right_panel,
+            self.storage.as_ref(),
+            has_key,
+        ) {
+            match action {
+                RightPanelAction::AskGemini(prompt) => {
+                    self.right_panel.ai_messages.push(AiMessage {
+                        role: "You".into(),
+                        text: prompt.clone(),
+                    });
+                    self.right_panel.ai_loading = true;
+                    let key = self.settings.gemini_api_key.clone();
+                    let model = self.settings.gemini_model.clone();
+                    let tab = &self.tabs[self.active_tab];
+                    let url = tab.url.clone();
+                    let title = tab.title.clone();
+                    let text = tab.extracted_text();
+                    let tx = self.tx.clone();
+                    let egui_ctx = ctx.clone();
+
+                    std::thread::spawn(move || {
+                        let res = ask_gemini(&key, &model, &url, &title, &text, &prompt)
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(WorkerEvent::GeminiReply(res));
+                        egui_ctx.request_repaint();
+                    });
+                }
+                RightPanelAction::ClipActivePage => {
+                    let tab = &self.tabs[self.active_tab];
+                    let snippet: String = tab.extracted_text().chars().take(600).collect();
+                    if let Some(store) = &self.storage {
+                        let _ = store.add_note(&tab.title, &snippet, &tab.url);
+                        self.show_toast(format!("Clipped \"{}\"", truncate(&tab.title, 28)));
+                    }
+                }
+                RightPanelAction::Toast(msg) => self.show_toast(msg),
+            }
+        }
+
+        // Bottom DevTools Drawer
+        let active_doc = match &self.tabs[self.active_tab].state {
+            PageState::Ready { doc, .. } => Some(doc),
+            _ => None,
+        };
+        let console_logs = self.tabs[self.active_tab].console_logs.clone();
+        let network_logs = self.tabs[self.active_tab].network_logs.clone();
+        if let Some(code) = render_devtools_panel(
+            ctx,
+            p,
+            &mut self.devtools,
+            active_doc,
+            &console_logs,
+            &network_logs,
+        ) {
+            self.eval_js_in_active_tab(&code, ctx);
+        }
+
+        self.render_content(ctx);
+        self.render_suggestions_dropdown(ctx);
+        self.render_tab_context_menu(ctx);
+        self.render_site_popover(ctx);
+        self.render_command_palette(ctx);
+        self.render_toast(ctx);
+
+        // Sync native WebView2 child surface with active viewport (hiding whenever an overlay is open)
+        let overlay_open =
+            self.show_command_palette || self.show_site_popover || self.show_suggestions;
+        let active_tab = &self.tabs[self.active_tab];
+        if active_tab.use_webview2
+            && !active_tab.reader_mode
+            && !active_tab.url.starts_with("aether://")
+            && !overlay_open
+            && self.active_viewport_rect.width() > 40.0
+            && self.active_viewport_rect.height() > 40.0
+        {
+            if let Err(err) = self.webview_host.show_for_tab(
+                active_tab.id,
+                &active_tab.url,
+                self.active_viewport_rect,
+                frame,
+            ) {
+                let msg = err;
+                self.tabs[self.active_tab].use_webview2 = false;
+                self.show_toast(msg);
+            }
+        } else {
+            self.webview_host.hide_all();
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.persist_session();
+    }
+}
+
+fn doh_from_pref(pref: DohPref) -> DohProvider {
+    match pref {
+        DohPref::Off => DohProvider::Off,
+        DohPref::Cloudflare => DohProvider::Cloudflare,
+        DohPref::Quad9 => DohProvider::Quad9,
+        DohPref::Google => DohProvider::Google,
+    }
+}
+
+// Keep PluginManifest imported cleanly for future plugin creation UI
+#[allow(dead_code)]
+fn _manifest_ref(_: &PluginManifest) {}
+
+#[cfg(target_os = "windows")]
+fn trim_windows_working_set() {
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn SetProcessWorkingSetSize(
+            h_process: *mut std::ffi::c_void,
+            dw_minimum_working_set_size: usize,
+            dw_maximum_working_set_size: usize,
+        ) -> i32;
+    }
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn trim_windows_working_set() {}

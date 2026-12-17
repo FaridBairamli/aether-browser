@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/engine-net",
+    "crates/engine-html",
+    "crates/engine-css",
+    "crates/engine-layout",
+    "crates/engine-js",
+    "crates/engine-render",
+    "crates/browser-storage",
+    "crates/browser-ai",
+    "crates/browser-plugins",
+    "crates/browser-app",
+]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+engine-net = { path = "crates/engine-net" }
+engine-html = { path = "crates/engine-html" }
+engine-css = { path = "crates/engine-css" }
+engine-layout = { path = "crates/engine-layout" }
+engine-js = { path = "crates/engine-js" }
+engine-render = { path = "crates/engine-render" }
+browser-storage = { path = "crates/browser-storage" }
+browser-ai = { path = "crates/browser-ai" }
+browser-plugins = { path = "crates/browser-plugins" }
+
+url = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+reqwest = { version = "0.12", features = ["native-tls", "gzip", "brotli", "deflate", "blocking", "json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+directories = "5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts"] }
+egui = "0.31"
+wry = "0.50"
+boa_engine = "0.20"
+aes-gcm = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

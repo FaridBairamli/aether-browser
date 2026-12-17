@@ -1,0 +1,498 @@
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum AiError {
+    #[error("Missing Gemini API key. Add it in Aether Settings or set GEMINI_API_KEY.")]
+    MissingApiKey,
+    #[error("HTTP request failed: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("Gemini API error: {0}")]
+    Api(String),
+}
+
+/// Calls the Gemini REST API (IPv4-bound) to summarize or answer questions about the active page.
+pub fn ask_gemini(
+    configured_key: &str,
+    model: &str,
+    page_url: &str,
+    page_title: &str,
+    page_text: &str,
+    prompt: &str,
+) -> Result<String, AiError> {
+    let api_key = if !configured_key.trim().is_empty() {
+        configured_key.trim().to_string()
+    } else {
+        std::env::var("GEMINI_API_KEY").unwrap_or_default()
+    };
+    if api_key.is_empty() {
+        return Err(AiError::MissingApiKey);
+    }
+
+    let model_name = if model.trim().is_empty() {
+        "gemini-2.5-flash"
+    } else {
+        model.trim()
+    };
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(10))
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .build()?;
+
+    let context_snippet: String = page_text.chars().take(12_000).collect();
+    let full_prompt = format!(
+        "You are Gemini built into Aether Browser.\nActive Page Title: {page_title}\nActive Page URL: {page_url}\n\nPage Content:\n{context_snippet}\n\nUser Request:\n{prompt}"
+    );
+
+    let endpoint = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+    );
+
+    let body = json!({
+        "contents": [{
+            "parts": [{ "text": full_prompt }]
+        }]
+    });
+
+    let resp = client.post(&endpoint).json(&body).send()?;
+    let status = resp.status();
+    let val: Value = resp.json()?;
+
+    if !status.is_success() {
+        let msg = val["error"]["message"]
+            .as_str()
+            .unwrap_or("Unknown Gemini API error")
+            .to_string();
+        return Err(AiError::Api(msg));
+    }
+
+    let text = val["candidates"][0]["content"]["parts"][0]["text"]
+        .as_str()
+        .unwrap_or("(No response text returned)")
+        .to_string();
+    Ok(text)
+}
+
+// ============================================================================
+// Antigravity Local MCP (JSON-RPC 2.0) + HTTP Control Server
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabSummary {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub active: bool,
+    pub workspace: String,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkSummary {
+    pub text: String,
+    pub href: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrowserSnapshot {
+    pub tabs: Vec<TabSummary>,
+    pub active_url: String,
+    pub active_title: String,
+    pub active_text: String,
+    pub active_links: Vec<LinkSummary>,
+}
+
+#[derive(Debug, Clone)]
+pub enum RemoteCommand {
+    OpenTab(String),
+    Navigate(String),
+    CloseTab(Option<u64>),
+    EvalJs(String),
+    SwitchTab(u64),
+    TakeScreenshot,
+}
+
+pub struct ControlServerHandle {
+    pub port: u16,
+    pub running: bool,
+}
+
+/// Start Aether's local HTTP + MCP JSON-RPC 2.0 server for Antigravity remote control.
+pub fn start_control_server(
+    port: u16,
+    snapshot: Arc<Mutex<BrowserSnapshot>>,
+    cmd_tx: Sender<RemoteCommand>,
+    wake_ui: Arc<dyn Fn() + Send + Sync>,
+) -> ControlServerHandle {
+    let addr = format!("127.0.0.1:{port}");
+    let Ok(listener) = TcpListener::bind(&addr) else {
+        log::warn!("Could not bind Aether MCP/HTTP control server on {addr}");
+        return ControlServerHandle {
+            port,
+            running: false,
+        };
+    };
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let snap = snapshot.clone();
+            let tx = cmd_tx.clone();
+            let wake = wake_ui.clone();
+            std::thread::spawn(move || {
+                handle_connection(stream, snap, tx, wake);
+            });
+        }
+    });
+
+    ControlServerHandle {
+        port,
+        running: true,
+    }
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    snapshot: Arc<Mutex<BrowserSnapshot>>,
+    cmd_tx: Sender<RemoteCommand>,
+    wake_ui: Arc<dyn Fn() + Send + Sync>,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let mut raw = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_length: usize = 0;
+    let mut sent_continue = false;
+
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let end = pos + 4;
+                        header_end = Some(end);
+                        let headers_str = String::from_utf8_lossy(&raw[..pos]);
+                        for line in headers_str.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_length = v.trim().parse().unwrap_or(0);
+                                }
+                                if !sent_continue
+                                    && k.trim().eq_ignore_ascii_case("expect")
+                                    && v.to_ascii_lowercase().contains("100-continue")
+                                {
+                                    let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+                                    sent_continue = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    if raw.len() >= end + content_length {
+                        break;
+                    }
+                }
+                if raw.len() > 512 * 1024 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    if raw.is_empty() {
+        return;
+    }
+    let req_str = String::from_utf8_lossy(&raw);
+    let mut lines = req_str.lines();
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET");
+    let path = parts.next().unwrap_or("/");
+
+    let body = if let Some(end) = header_end {
+        let slice_end = (end + content_length).min(raw.len());
+        String::from_utf8_lossy(&raw[end..slice_end]).trim().to_string()
+    } else {
+        String::new()
+    };
+    let body = body.as_str();
+
+    let (status, response_json) = match (method, path) {
+        ("GET", "/health") => (
+            "200 OK",
+            json!({
+                "status": "ok",
+                "browser": "Aether",
+                "version": "0.3.0",
+                "mcp_endpoint": "/mcp"
+            }),
+        ),
+        ("GET", "/tabs") => {
+            let snap = snapshot.lock().unwrap();
+            ("200 OK", json!({ "tabs": snap.tabs }))
+        }
+        ("GET", "/page/text") => {
+            let snap = snapshot.lock().unwrap();
+            (
+                "200 OK",
+                json!({
+                    "url": snap.active_url,
+                    "title": snap.active_title,
+                    "text": snap.active_text
+                }),
+            )
+        }
+        ("GET", "/page/links") => {
+            let snap = snapshot.lock().unwrap();
+            ("200 OK", json!({ "links": snap.active_links }))
+        }
+        ("POST", "/open") => {
+            let val: Value = serde_json::from_str(body).unwrap_or_default();
+            if let Some(url) = val["url"].as_str() {
+                let _ = cmd_tx.send(RemoteCommand::OpenTab(url.to_string()));
+                wake_ui();
+                ("200 OK", json!({ "ok": true, "opened": url }))
+            } else {
+                ("400 Bad Request", json!({ "error": "missing url" }))
+            }
+        }
+        ("POST", "/navigate") => {
+            let val: Value = serde_json::from_str(body).unwrap_or_default();
+            if let Some(url) = val["url"].as_str() {
+                let _ = cmd_tx.send(RemoteCommand::Navigate(url.to_string()));
+                wake_ui();
+                ("200 OK", json!({ "ok": true, "navigated": url }))
+            } else {
+                ("400 Bad Request", json!({ "error": "missing url" }))
+            }
+        }
+        ("POST", "/eval") => {
+            let val: Value = serde_json::from_str(body).unwrap_or_default();
+            if let Some(code) = val["code"].as_str() {
+                let _ = cmd_tx.send(RemoteCommand::EvalJs(code.to_string()));
+                wake_ui();
+                ("200 OK", json!({ "ok": true }))
+            } else {
+                ("400 Bad Request", json!({ "error": "missing code" }))
+            }
+        }
+        ("POST", "/close") => {
+            let val: Value = serde_json::from_str(body).unwrap_or_default();
+            let tab_id = val["tab_id"].as_u64();
+            let _ = cmd_tx.send(RemoteCommand::CloseTab(tab_id));
+            wake_ui();
+            ("200 OK", json!({ "ok": true }))
+        }
+        ("POST", "/screenshot") => {
+            let _ = cmd_tx.send(RemoteCommand::TakeScreenshot);
+            wake_ui();
+            ("200 OK", json!({ "ok": true }))
+        }
+        ("POST", "/mcp") => {
+            let rpc_resp = handle_mcp_jsonrpc(body, &snapshot, &cmd_tx, &*wake_ui);
+            ("200 OK", rpc_resp)
+        }
+        _ => ("404 Not Found", json!({ "error": "unknown endpoint" })),
+    };
+
+    let payload = serde_json::to_string(&response_json).unwrap_or_else(|_| "{}".to_string());
+    let http_resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    let _ = stream.write_all(http_resp.as_bytes());
+}
+
+pub fn handle_mcp_jsonrpc(
+    body: &str,
+    snapshot: &Arc<Mutex<BrowserSnapshot>>,
+    cmd_tx: &Sender<RemoteCommand>,
+    wake_ui: &(dyn Fn() + Send + Sync),
+) -> Value {
+    let req: Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(e) => {
+            return json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": format!("Parse error: {e}") }
+            });
+        }
+    };
+
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req["method"].as_str().unwrap_or("");
+
+    match method {
+        "initialize" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "serverInfo": { "name": "aether-browser", "version": "0.3.0" },
+                "capabilities": { "tools": {} }
+            }
+        }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "tools": [
+                    {
+                        "name": "aether_list_tabs",
+                        "description": "List all open tabs in Aether Browser",
+                        "inputSchema": { "type": "object", "properties": {} }
+                    },
+                    {
+                        "name": "aether_open_tab",
+                        "description": "Open a new tab at the given URL in Aether Browser",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "url": { "type": "string" } },
+                            "required": ["url"]
+                        }
+                    },
+                    {
+                        "name": "aether_navigate",
+                        "description": "Navigate the active tab in Aether Browser to a URL or search query",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "url": { "type": "string" } },
+                            "required": ["url"]
+                        }
+                    },
+                    {
+                        "name": "aether_get_page_content",
+                        "description": "Read the active tab's URL, title, and extracted text content",
+                        "inputSchema": { "type": "object", "properties": {} }
+                    },
+                    {
+                        "name": "aether_get_page_links",
+                        "description": "List clickable links on the active page",
+                        "inputSchema": { "type": "object", "properties": {} }
+                    },
+                    {
+                        "name": "aether_eval_js",
+                        "description": "Execute JavaScript in the active tab via Aether's boa_engine runtime",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "code": { "type": "string" } },
+                            "required": ["code"]
+                        }
+                    },
+                    {
+                        "name": "aether_close_tab",
+                        "description": "Close a tab by ID (or the active tab if omitted)",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "tab_id": { "type": "integer" } }
+                        }
+                    }
+                ]
+            }
+        }),
+        "tools/call" => {
+            let tool_name = req["params"]["name"].as_str().unwrap_or("");
+            let args = &req["params"]["arguments"];
+            let text_result = match tool_name {
+                "aether_list_tabs" => {
+                    let snap = snapshot.lock().unwrap();
+                    serde_json::to_string_pretty(&snap.tabs).unwrap_or_default()
+                }
+                "aether_open_tab" => {
+                    let url = args["url"].as_str().unwrap_or("aether://newtab");
+                    let _ = cmd_tx.send(RemoteCommand::OpenTab(url.to_string()));
+                    wake_ui();
+                    format!("Opened new tab: {url}")
+                }
+                "aether_navigate" => {
+                    let url = args["url"].as_str().unwrap_or("aether://newtab");
+                    let _ = cmd_tx.send(RemoteCommand::Navigate(url.to_string()));
+                    wake_ui();
+                    format!("Navigated active tab to: {url}")
+                }
+                "aether_get_page_content" => {
+                    let snap = snapshot.lock().unwrap();
+                    format!(
+                        "Title: {}\nURL: {}\n\n{}",
+                        snap.active_title, snap.active_url, snap.active_text
+                    )
+                }
+                "aether_get_page_links" => {
+                    let snap = snapshot.lock().unwrap();
+                    serde_json::to_string_pretty(&snap.active_links).unwrap_or_default()
+                }
+                "aether_eval_js" => {
+                    let code = args["code"].as_str().unwrap_or("");
+                    let _ = cmd_tx.send(RemoteCommand::EvalJs(code.to_string()));
+                    wake_ui();
+                    "Dispatched JavaScript evaluation to active tab.".to_string()
+                }
+                "aether_close_tab" => {
+                    let tid = args["tab_id"].as_u64();
+                    let _ = cmd_tx.send(RemoteCommand::CloseTab(tid));
+                    wake_ui();
+                    "Closed tab.".to_string()
+                }
+                other => format!("Unknown tool: {other}"),
+            };
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{ "type": "text", "text": text_result }]
+                }
+            })
+        }
+        _ => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn mcp_jsonrpc_lists_tools_and_dispatches_open() {
+        let snap = Arc::new(Mutex::new(BrowserSnapshot::default()));
+        let (tx, rx) = mpsc::channel();
+        let wake = || {};
+
+        let list_resp = handle_mcp_jsonrpc(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            &snap,
+            &tx,
+            &wake,
+        );
+        assert!(list_resp["result"]["tools"].as_array().unwrap().len() >= 6);
+
+        let call_resp = handle_mcp_jsonrpc(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aether_open_tab","arguments":{"url":"https://example.com"}}}"#,
+            &snap,
+            &tx,
+            &wake,
+        );
+        assert!(call_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("example.com"));
+        assert!(matches!(rx.try_recv().unwrap(), RemoteCommand::OpenTab(u) if u == "https://example.com"));
+    }
+}

@@ -1,0 +1,120 @@
+# Aether Browser — Engineering Worklog
+
+A chronological log of everything built, fixed, tested, and verified for **Aether** (pure-Rust desktop browser for Windows).
+
+---
+
+## Session 1 — Phase 1 (v0.1 MVP) & Phase 2 (Power-User + Privacy)
+
+### [2026-12-16 19:55] Phase 1: Workspace & Core Custom Engine
+* **What:** Scaffolded a 7-crate Rust workspace (`engine-net`, `engine-html`, `engine-css`, `engine-layout`, `engine-render`, `browser-storage`, `browser-app`) with a custom HTML5 arena DOM parser, CSS specificity/cascade engine, block/inline/flex layout engine, GPU `wgpu` renderer, SQLite storage, and frameless Windows shell.
+* **Where:** `Cargo.toml`, `crates/engine-net/`, `crates/engine-html/`, `crates/engine-css/`, `crates/engine-layout/`, `crates/engine-render/`, `crates/browser-storage/`, `crates/browser-app/`.
+* **Why:** Establish a 100% pure-Rust, low-RAM custom web engine and Windows desktop browser foundation.
+
+### [2026-12-17 00:24] Build Cache Relocation (Google Drive Lock Fix)
+* **What:** Added `.cargo/config.toml` redirecting Cargo `target-dir` to `C:/Users/Farid/AppData/Local/aether-target`.
+* **Where:** `.cargo/config.toml`.
+* **Why:** Google Drive's virtual filesystem (`G:\My Drive`) returned `Access is denied (os error 5)` when Cargo hardlinked `.exe` files and slowed full builds to 19 minutes; moving `target-dir` to local SSD cut full builds to ~51 seconds.
+
+### [2026-12-17 00:27] DirectX 12 GPU Backend Fix
+* **What:** Enabled `wgpu` `dx12` feature and pinned `wgpu` to `Backends::DX12` on Windows.
+* **Where:** `crates/browser-app/Cargo.toml`, `crates/browser-app/src/main.rs`.
+* **Why:** Default Vulkan adapter enumeration crashed with `STATUS_ACCESS_VIOLATION (0xc0000005)` due to a Windows Vulkan ICD layer; native DirectX 12 eliminated the crash cleanly.
+
+### [2026-12-17 00:34] Windows Native TLS, IPv4 Binding & UI Overhaul
+* **What:** Switched `reqwest` to `native-tls` (Windows Schannel + system proxy + HTTP/2), bound `HttpClient` to IPv4 (`0.0.0.0`), and overhauled the UI with native Windows `Segoe UI` / `Cascadia Mono` fonts, Arc/Zen-style rounded viewport, borderless icon pills, and quick-launch cards.
+* **Where:** `Cargo.toml`, `crates/engine-net/src/lib.rs`, `crates/browser-app/src/main.rs`.
+* **Why:** Resolved IPv6 blackholing timeouts on `google.com` and upgraded the visual polish from basic egui defaults to a modern Windows 11 desktop aesthetic.
+
+### [2026-12-17 00:41] UTF-8 Raw Text Slicing Fix
+* **What:** Replaced `&str` byte-offset slicing in `starts_with_ignore_ascii_case` and `consume_raw_text` with raw `&[u8]` comparisons and added a UTF-8 regression test.
+* **Where:** `crates/engine-html/src/lib.rs`.
+* **Why:** Multi-byte UTF-8 characters (`·`, `ı`, `ə`) inside `<script>`/`<style>` tags on real sites (Google, Wikipedia) caused worker thread panics.
+
+### [2026-12-17 00:48] Phase 2: Workspaces, Split-Screen, Hibernation, Privacy & Themes
+* **What:** Implemented native Ad/Tracker Blocker (`engine-net/src/adblock.rs`), DoH selector, Workspaces, Pinned Tabs, Tab Hibernation, Split-Screen tiled panes, Private/Incognito tabs, Per-Site Permissions popover, `Ctrl+K` Command Palette, Vim-style navigation, 5 Theme Presets (`theme.rs`), `<center>` alignment, and inline link spacing.
+* **Where:** `crates/engine-net/`, `crates/browser-storage/`, `crates/engine-css/`, `crates/engine-layout/`, `crates/browser-app/src/theme.rs`, `crates/browser-app/src/main.rs`.
+* **Why:** Deliver power-user productivity, RAM savings, and built-in privacy protections. Visually verified via live `1340x850` window capture (8/8 unit tests passing).
+
+---
+
+## Session 2 — Overnight Autonomous Run (Phase 3 & Phase 4)
+
+### [2026-12-17 00:54] Interactive HTML Forms, Inputs & Buttons
+* **What:** Added `InputBox` and `ButtonBox` display commands, `<form action="...">` ancestor lookup, live `egui::TextEdit` inputs (including password masking and Enter-to-submit), clickable submit buttons, and GET query URL serialization.
+* **Where:** `crates/engine-layout/src/lib.rs`, `crates/engine-render/src/lib.rs`.
+* **Why:** Visual audit of `google.com` showed the search input box and buttons weren't rendering; adding interactive forms lets users type and submit searches/forms directly inside the custom Rust engine.
+
+### [2026-12-17 00:56] Phase 3: Embedded JavaScript Engine (`boa_engine`) & User Scripts
+* **What:** Created `engine-js` crate powered by `boa_engine 0.20` with `console.log/warn/error`, `document.title/URL/bodyText/setTitle/injectCSS`, `window.location/navigate`, `aether.version`, and URL pattern matching (`matches_url_pattern`). Added 2 unit tests.
+* **Where:** `Cargo.toml`, `crates/engine-js/Cargo.toml`, `crates/engine-js/src/lib.rs`.
+* **Why:** Enable pure-Rust JavaScript execution for DevTools REPL, custom User Scripts, and plugins without embedding V8/Chromium.
+
+### [2026-12-17 00:56] Phase 3 & 4 Storage: Profiles, Notes, Downloads, Bitwarden CSV Vault & AES-256-GCM Google Drive Sync
+* **What:** Extended `browser-storage` with isolated multi-profile SQLite databases (`aether.db`, `aether_<profile>.db`), Side Notes / Web Clipper table, Custom User Scripts table, Downloads table, Bitwarden CSV importer + local vault table, and SHA-256 + AES-256-GCM encrypted sync bundle export/import (`G:\My Drive\AetherSync\aether_sync.enc`). Added round-trip encryption & CSV import unit test.
+* **Where:** `crates/browser-storage/Cargo.toml`, `crates/browser-storage/src/lib.rs`, `crates/browser-storage/src/sync.rs`.
+* **Why:** Provide secure, private, local-first data persistence with encrypted cross-device Google Drive sync and Bitwarden vault migration.
+
+### [2026-12-17 00:57] Phase 4: Gemini AI Client & Antigravity Local MCP/HTTP Control Server
+* **What:** Created `browser-ai` crate with IPv4-bound Gemini REST API client (`generativelanguage.googleapis.com`) and a lightweight local HTTP + MCP JSON-RPC 2.0 server (`127.0.0.1:47777`) exposing 7 MCP tools (`aether_list_tabs`, `aether_open_tab`, `aether_navigate`, `aether_get_page_content`, `aether_get_page_links`, `aether_eval_js`, `aether_close_tab`). Added MCP JSON-RPC unit test.
+* **Where:** `crates/browser-ai/Cargo.toml`, `crates/browser-ai/src/lib.rs`.
+* **Why:** Allow built-in Gemini page analysis in the sidebar and native remote browser control from Antigravity.
+
+### [2026-12-17 00:57] Phase 4: Custom Plugin System
+* **What:** Created `browser-plugins` crate loading JSON manifest plugins (`inject_css`, `inject_js`, `match_urls`, `permissions`, `enabled`) from `%APPDATA%\AetherBrowser\plugins\`, auto-seeding 2 starter plugins (`Page Word Counter` and `Dark Reader Lite`). Added unit test.
+* **Where:** `crates/browser-plugins/Cargo.toml`, `crates/browser-plugins/src/lib.rs`.
+* **Why:** Provide a lightweight, extensible custom plugin architecture in pure Rust.
+
+### [2026-12-17 01:02] Full Phase 3 & 4 UI Integration in `browser-app`
+* **What:** Created `panels.rs` and integrated DevTools drawer (`F12`: DOM Tree, JS Console REPL, Network Log, JSON Formatter, Responsive Viewport Resizer), Right Productivity drawer (Gemini AI chat/summarize, Side Notes & 1-click Web Clipper, Bitwarden Vault), Reader Mode (`Alt+R`), Window Screenshot tool (`Ctrl+Shift+S` -> `Pictures\Aether\`), Download Manager (`aether://downloads`), Plugins & User Scripts manager (`aether://plugins`), Profile Switcher, Google Drive Sync UI, live MCP indicator, and toast notifications.
+* **Where:** `crates/browser-app/Cargo.toml`, `crates/browser-app/src/panels.rs`, `crates/browser-app/src/main.rs`.
+* **Why:** Unify all Phase 3 and Phase 4 features into a clean, fast, keyboard-first desktop experience.
+
+### [2026-12-17 01:05] Optimized Release Build & Windows Installer Package
+* **What:** Built optimized release binary (`27.11 MB` standalone `aether.exe`), packaged `dist/Aether-0.3.0-win64/`, created Inno Setup script (`installer/aether.iss`), native PowerShell installer/uninstaller (`installer/Install-Aether.ps1`, `installer/Uninstall-Aether.ps1`), and `README.md`.
+* **Where:** `installer/aether.iss`, `installer/Install-Aether.ps1`, `installer/Uninstall-Aether.ps1`, `dist/Aether-0.3.0-win64/`, `README.md`.
+* **Why:** Deliver a ready-to-install Windows desktop distribution with Start Menu/Desktop shortcuts and Add/Remove Programs registration.
+
+### [2026-12-17 01:07] Live Verification, Visual Audit & Bug Fixes
+* **What:**
+  1. Live-tested `http://127.0.0.1:47777` against the running release binary—caught a multi-packet TCP / `Expect: 100-continue` HTTP body-reading issue on `POST /mcp` and fixed `handle_connection` in `crates/browser-ai/src/lib.rs` to loop-read `Content-Length` bytes and send `100 Continue`.
+  2. Visually inspected `1360x860` screenshot of live release `aether.exe` on `https://www.google.com/`—verified centered logo, interactive search input, buttons, MCP badge, Profile pill, and Gemini button; spotted missing color emoji glyph for `🧩` in bottom dock and replaced it with crisp `❖`.
+  3. Re-ran `cargo test --workspace` (12/12 passing, 0 warnings), rebuilt release, updated `dist/Aether-0.3.0-win64/aether.exe`, and verified `GET /health`, `POST /mcp` (`tools/list` = 7 tools), and `tools/call` (`aether_list_tabs`) live against `PID 2452`.
+* **Where:** `crates/browser-ai/src/lib.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
+* **Why:** Ensure every subsystem is genuinely tested end-to-end and visually polished before completion.
+
+### [2026-12-17 01:12] Live Omnibox Search Suggestions
+* **What:** Added `fetch_search_suggestions` (OpenSearch JSON for Brave & Google Suggest) in `engine-net` and a debounced (180ms) floating omnibox dropdown below the address bar blending local History matches + live search suggestions with keyboard (`↑`/`↓`/`Enter`/`Esc`) and click navigation.
+* **Where:** `crates/engine-net/Cargo.toml`, `crates/engine-net/src/lib.rs`, `crates/browser-app/src/main.rs`.
+* **Why:** User requested live related search suggestions when typing in the address bar.
+
+### [2026-12-17 01:28] WebView2 Dual-Mode (`🦀 Rust` ↔ `⚡ WebView2`)
+* **What:** Integrated `wry 0.50` native Windows Edge WebView2 child surfaces (`crates/browser-app/src/webview_host.rs`) with a 1-click `🦀 Rust` ↔ `⚡ WebView2` toggle pill in the address bar, automatic WebView2 activation for heavy SPA/video domains (`youtube.com`, `gmail.com`, `discord.com`, `figma.com`, `github.com`, etc.), overlay-aware auto-hiding (so `Ctrl+K`, Omnibox Suggestions, and Popovers stay visible on top), and clean WebView2 cleanup on tab close/hibernate.
+* **Where:** `Cargo.toml`, `crates/browser-storage/src/lib.rs`, `crates/browser-app/Cargo.toml`, `crates/browser-app/src/webview_host.rs`, `crates/browser-app/src/main.rs`.
+* **Why:** Enable full YouTube video playback and complex modern web apps inside Aether while preserving our ultra-light pure-Rust custom engine for everyday sites. Visually verified live on `https://www.youtube.com` (`PID 2868`, `1360x860`).
+
+### [2026-12-17 01:46] Performance Optimization Pass
+* **What:**
+  1. Added `[profile.release]` (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`), shrinking the standalone release `aether.exe` by **34.5%** (`27.11 MB` → **`17.75 MB`**) even with `wry` WebView2 included.
+  2. Cached the parsed User-Agent stylesheet once via `std::sync::OnceLock<Stylesheet>` in `engine-css` (eliminates re-parsing UA CSS on every navigation).
+  3. Added a 90-second, 64-entry bounded in-memory HTTP text cache (`fetch_text_cached`), `tcp_nodelay(true)`, and 8-connection keep-alive pooling in `engine-net`.
+  4. Parallelized external CSS fetching (all 4 concurrent via `std::thread::scope`) and background image loading (4 concurrent workers) in `browser-app`.
+  5. Disabled DX12 validation layer overhead (`InstanceFlags::empty()`) and added a live `⚡ <ms>` page load speed indicator in the titlebar.
+* **Where:** `Cargo.toml`, `crates/engine-css/src/lib.rs`, `crates/engine-net/src/lib.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
+* **Why:** Reduce binary footprint, speed up cold start and multi-resource page loads, and make back/forward + stylesheet reuse instant. Verified: 12/12 unit tests passing, 0 warnings, `OPT_EXE_MB=17.75`, `PID=14760`, `MCP=ok`.
+
+### [2026-12-17 09:22] Default WebView2, Compact Hover-Expand Sidebar & Fixed Context Menu
+* **What:**
+  1. Set **⚡ WebView2** as the default rendering engine (`default_engine_webview2: true`), while keeping the 1-click `⚡ WebView2` ↔ `🦀 Rust` toggle pill in the address bar and Settings.
+  2. Added **Compact Favicon Rail (`56px`) with Hover-to-Expand (`238px`)** for the left tab sidebar (`sidebar_auto_collapse: true`), plus a lock-open toggle (`◧`) in the titlebar.
+  3. Replaced egui's clipped tab context menu with a custom `164px` menu (`render_tab_context_menu`) clamped cleanly inside the `238px` sidebar so it never gets cut off by the WebView2 HWND.
+* **Where:** `crates/browser-storage/src/lib.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
+* **Why:** User requested WebView2 as default, compact favicon-only left sidebar expanding on hover, and fixing the clipped right-click tab context menu. Visually verified live (`PID 8700`, `1360x860`).
+
+### [2026-12-17 09:31] RAM Footprint Reduction Pass
+* **What:**
+  1. Configured `wgpu` DX12 with `PowerPreference::LowPower`, `MemoryHints::MemoryUsage`, and `downlevel_webgl2_defaults`, and dropped the heavy `2.4 MB` `seguisym.ttf` font atlas (keeping lightweight `segoeui.ttf` + `consola.ttf`). Result: `aether.exe` main process RAM dropped from `~171–258 MB` down to **`128.3 MB`**.
+  2. Upgraded `WebViewHost` to share a single `WebContext`, pass Chromium low-memory flags (`--process-per-site --renderer-process-limit=2 --enable-low-end-device-mode --disable-background-networking --disable-gpu-shader-disk-cache --js-flags=--max-old-space-size=256`), cap live WebView2 instances at 2, and auto-evict inactive WebView2 tabs after 30 seconds.
+  3. Added a 1-click **`🧹 Free RAM`** button in the titlebar that hibernates inactive tabs, destroys background WebView2 processes, and trims Aether's Windows working set (`SetProcessWorkingSetSize`).
+* **Where:** `crates/browser-app/src/webview_host.rs`, `crates/browser-app/src/theme.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
+* **Why:** User reported `833 MB` total Task Manager usage (mostly from multiple background WebView2 renderers + DX12 staging pools). Verified live (`PID 4564`, `AETHER_RAM_MB=128.3`).

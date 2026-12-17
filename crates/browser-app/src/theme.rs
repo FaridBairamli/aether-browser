@@ -1,0 +1,355 @@
+use browser_storage::ThemePreset;
+use egui::{
+    Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect,
+    Sense, Stroke, StrokeKind, Vec2,
+};
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub shell_bg: Color32,
+    pub sidebar_bg: Color32,
+    pub surface: Color32,
+    pub surface_hover: Color32,
+    pub surface_active: Color32,
+    pub border: Color32,
+    pub accent: Color32,
+    pub accent_soft: Color32,
+    pub private_accent: Color32,
+    pub text: Color32,
+    pub text_muted: Color32,
+    pub danger: Color32,
+    pub success: Color32,
+    pub viewport_bg: Color32,
+}
+
+impl Palette {
+    pub fn from_preset(preset: ThemePreset) -> Self {
+        match preset {
+            ThemePreset::AetherDark => Self {
+                shell_bg: Color32::from_rgb(12, 14, 20),
+                sidebar_bg: Color32::from_rgb(16, 19, 28),
+                surface: Color32::from_rgb(24, 29, 42),
+                surface_hover: Color32::from_rgb(33, 40, 58),
+                surface_active: Color32::from_rgb(38, 45, 68),
+                border: Color32::from_rgb(40, 47, 66),
+                accent: Color32::from_rgb(99, 102, 241),
+                accent_soft: Color32::from_rgba_unmultiplied(99, 102, 241, 38),
+                private_accent: Color32::from_rgb(168, 85, 247),
+                text: Color32::from_rgb(241, 245, 249),
+                text_muted: Color32::from_rgb(148, 163, 184),
+                danger: Color32::from_rgb(232, 17, 35),
+                success: Color32::from_rgb(52, 211, 153),
+                viewport_bg: Color32::from_rgb(15, 18, 26),
+            },
+            ThemePreset::AetherLight => Self {
+                shell_bg: Color32::from_rgb(236, 240, 247),
+                sidebar_bg: Color32::from_rgb(243, 246, 251),
+                surface: Color32::from_rgb(255, 255, 255),
+                surface_hover: Color32::from_rgb(226, 232, 243),
+                surface_active: Color32::from_rgb(255, 255, 255),
+                border: Color32::from_rgb(212, 220, 234),
+                accent: Color32::from_rgb(79, 70, 229),
+                accent_soft: Color32::from_rgba_unmultiplied(79, 70, 229, 26),
+                private_accent: Color32::from_rgb(147, 51, 234),
+                text: Color32::from_rgb(15, 23, 42),
+                text_muted: Color32::from_rgb(100, 116, 139),
+                danger: Color32::from_rgb(232, 17, 35),
+                success: Color32::from_rgb(16, 185, 129),
+                viewport_bg: Color32::from_rgb(255, 255, 255),
+            },
+            ThemePreset::Nord => Self {
+                shell_bg: Color32::from_rgb(36, 41, 51),
+                sidebar_bg: Color32::from_rgb(46, 52, 64),
+                surface: Color32::from_rgb(59, 66, 82),
+                surface_hover: Color32::from_rgb(67, 76, 94),
+                surface_active: Color32::from_rgb(76, 86, 106),
+                border: Color32::from_rgb(76, 86, 106),
+                accent: Color32::from_rgb(136, 192, 208),
+                accent_soft: Color32::from_rgba_unmultiplied(136, 192, 208, 36),
+                private_accent: Color32::from_rgb(180, 142, 173),
+                text: Color32::from_rgb(236, 239, 244),
+                text_muted: Color32::from_rgb(216, 222, 233),
+                danger: Color32::from_rgb(191, 97, 106),
+                success: Color32::from_rgb(163, 190, 140),
+                viewport_bg: Color32::from_rgb(46, 52, 64),
+            },
+            ThemePreset::CatppuccinMocha => Self {
+                shell_bg: Color32::from_rgb(17, 17, 27),
+                sidebar_bg: Color32::from_rgb(24, 24, 37),
+                surface: Color32::from_rgb(30, 30, 46),
+                surface_hover: Color32::from_rgb(49, 50, 68),
+                surface_active: Color32::from_rgb(69, 71, 90),
+                border: Color32::from_rgb(69, 71, 90),
+                accent: Color32::from_rgb(203, 166, 247),
+                accent_soft: Color32::from_rgba_unmultiplied(203, 166, 247, 36),
+                private_accent: Color32::from_rgb(245, 194, 231),
+                text: Color32::from_rgb(205, 214, 244),
+                text_muted: Color32::from_rgb(166, 173, 200),
+                danger: Color32::from_rgb(243, 139, 168),
+                success: Color32::from_rgb(166, 227, 161),
+                viewport_bg: Color32::from_rgb(24, 24, 37),
+            },
+            ThemePreset::EmeraldNight => Self {
+                shell_bg: Color32::from_rgb(8, 15, 14),
+                sidebar_bg: Color32::from_rgb(12, 22, 20),
+                surface: Color32::from_rgb(18, 34, 31),
+                surface_hover: Color32::from_rgb(25, 48, 43),
+                surface_active: Color32::from_rgb(31, 60, 54),
+                border: Color32::from_rgb(38, 70, 63),
+                accent: Color32::from_rgb(16, 185, 129),
+                accent_soft: Color32::from_rgba_unmultiplied(16, 185, 129, 36),
+                private_accent: Color32::from_rgb(192, 132, 252),
+                text: Color32::from_rgb(236, 253, 245),
+                text_muted: Color32::from_rgb(148, 184, 174),
+                danger: Color32::from_rgb(239, 68, 68),
+                success: Color32::from_rgb(52, 211, 153),
+                viewport_bg: Color32::from_rgb(11, 20, 18),
+            },
+        }
+    }
+}
+
+pub fn install_windows_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    if let Ok(segoe) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
+        fonts
+            .font_data
+            .insert("segoe_ui".to_owned(), FontData::from_owned(segoe).into());
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "segoe_ui".to_owned());
+    }
+
+    // Use lightweight Consolas (~350KB) instead of larger fonts to minimize glyph atlas RAM
+    if let Ok(mono) = std::fs::read("C:\\Windows\\Fonts\\consola.ttf") {
+        fonts
+            .font_data
+            .insert("win_mono".to_owned(), FontData::from_owned(mono).into());
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "win_mono".to_owned());
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+pub fn apply_theme(ctx: &egui::Context, preset: ThemePreset) {
+    let p = Palette::from_preset(preset);
+    let mut visuals = if preset.is_dark() {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.panel_fill = p.shell_bg;
+    visuals.window_fill = p.surface;
+    visuals.extreme_bg_color = p.surface;
+    visuals.selection.bg_fill = p.accent;
+    visuals.widgets.noninteractive.bg_fill = p.surface;
+    visuals.widgets.inactive.bg_fill = p.surface;
+    visuals.widgets.hovered.bg_fill = p.surface_hover;
+    visuals.widgets.active.bg_fill = p.surface_active;
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    ctx.set_visuals(visuals);
+}
+
+pub fn icon_button(
+    ui: &mut egui::Ui,
+    symbol: &str,
+    size: f32,
+    p: Palette,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::click());
+    if active {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(7), p.accent_soft);
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(7), p.surface_hover);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let color = if active {
+        p.accent
+    } else if resp.hovered() {
+        p.text
+    } else {
+        p.text_muted
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        symbol,
+        FontId::proportional(size),
+        color,
+    );
+    resp.on_hover_text(tooltip)
+}
+
+pub fn icon_button_enabled(
+    ui: &mut egui::Ui,
+    symbol: &str,
+    size: f32,
+    p: Palette,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::click());
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(7), p.surface_hover);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let color = if !enabled {
+        Color32::from_rgba_unmultiplied(p.text_muted.r(), p.text_muted.g(), p.text_muted.b(), 90)
+    } else if resp.hovered() {
+        p.text
+    } else {
+        p.text_muted
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        symbol,
+        FontId::proportional(size),
+        color,
+    );
+    let resp = resp.on_hover_text(tooltip);
+    if enabled {
+        resp
+    } else {
+        ui.interact(
+            Rect::NOTHING,
+            ui.id().with(tooltip).with("disabled"),
+            Sense::hover(),
+        )
+    }
+}
+
+pub fn window_control_btn(
+    ui: &mut egui::Ui,
+    symbol: &str,
+    p: Palette,
+    is_close: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 28.0), Sense::click());
+    if resp.hovered() {
+        let bg = if is_close { p.danger } else { p.surface_hover };
+        ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fg = if resp.hovered() && is_close {
+        Color32::WHITE
+    } else if resp.hovered() {
+        p.text
+    } else {
+        p.text_muted
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        symbol,
+        FontId::proportional(12.5),
+        fg,
+    );
+    resp
+}
+
+pub fn pill_chip(ui: &mut egui::Ui, label: &str, p: Palette, primary: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(12.0),
+        if primary { Color32::WHITE } else { p.text },
+    );
+    let desired = Vec2::new(galley.size().x + 16.0, 26.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let bg = if primary {
+        if resp.hovered() {
+            Color32::from_rgb(129, 140, 248)
+        } else {
+            p.accent
+        }
+    } else if resp.hovered() {
+        p.surface_hover
+    } else {
+        p.surface
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+    if !primary {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(7),
+            Stroke::new(1.0_f32, p.border),
+            StrokeKind::Inside,
+        );
+    }
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        Color32::WHITE,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+pub fn domain_from_url(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| url.to_string())
+}
+
+pub fn site_badge(url: &str, title: &str, is_private: bool, default_accent: Color32) -> (String, Color32) {
+    if is_private {
+        return ("P".to_string(), Color32::from_rgb(168, 85, 247));
+    }
+    if url.starts_with("aether://") {
+        return ("◆".to_string(), default_accent);
+    }
+    let host = domain_from_url(url);
+    let clean = host.strip_prefix("www.").unwrap_or(&host);
+    let ch = clean
+        .chars()
+        .next()
+        .or_else(|| title.chars().next())
+        .unwrap_or('W')
+        .to_ascii_uppercase()
+        .to_string();
+    let palette = [
+        Color32::from_rgb(99, 102, 241),
+        Color32::from_rgb(14, 165, 233),
+        Color32::from_rgb(16, 185, 129),
+        Color32::from_rgb(249, 115, 22),
+        Color32::from_rgb(236, 72, 153),
+        Color32::from_rgb(168, 85, 247),
+    ];
+    let hash = clean
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_add(b as usize));
+    (ch, palette[hash % palette.len()])
+}
+
+pub fn truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
