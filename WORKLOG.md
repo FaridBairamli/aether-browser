@@ -208,3 +208,18 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   4. **Versioned Release (`v0.4.4`):** Bumped workspace/installer/README versions to `0.4.4` and packaged `dist/Aether-0.4.4-win64.zip` while preserving `0.3.0`–`0.4.3`.
 - **Where:** `crates/browser-app/src/main.rs`, `AGENTS.md`, `GEMINI.md`, `PROJECT_INDEX.md`, `.agents/skills/*/SKILL.md`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
 - **Why:** Eliminate bottom-dock overlap and WebView2 tooltip clipping, and make the repository self-documenting for instant onboarding in future AI sessions.
+
+---
+
+## 2026-12-17 — v0.4.5: 3-Layer WebView2 Ad & Tracker Blocker (160+ Domains, Cosmetic CSS & YouTube Auto-Skip)
+
+- **What:**
+  1. **Expanded Ad & Tracker Blocklist (`engine-net`):** Expanded `DEFAULT_BLOCKED_DOMAINS` in `crates/engine-net/src/adblock.rs` from ~45 to **160+ high-signal EasyList / EasyPrivacy / uBlock domains** (Google Ads/DoubleClick, Amazon Ads, Meta/TikTok/Snap/LinkedIn/Reddit trackers, Taboola, Outbrain, MGID, Revcontent, PropellerAds, PopAds, Adsterra, ExoClick, Criteo, PubMatic, Rubicon, OpenX, Ezoic, Mediavine, anti-adblock scripts) plus 22 ad URL path patterns.
+  2. **3-Layer WebView2 AdBlock Shield (`webview_host.rs`):** Added real adblocking to WebView2 tabs (the default engine):
+     - **Layer 1 (Rust Navigation & Popup Blocker):** `with_navigation_handler` and `with_new_window_req_handler` block ad redirects and pop-under windows before they open.
+     - **Layer 2 (`document_start` JS Request Shield):** Intercepts `fetch`, `XMLHttpRequest`, `navigator.sendBeacon`, `window.open`, and dynamic `<script>`/`<iframe>`/`<img>` insertions against the 160+ domain/path blocklist before requests fire.
+     - **Layer 3 (Cosmetic CSS + MutationObserver + YouTube Ad Auto-Skipper):** Hides AdSense/GPT/Taboola/Outbrain/banner/YouTube ad containers, removes static ad iframes, and auto-clicks skip / fast-forwards YouTube video ads.
+  3. **Live Toggle Sync:** Wired `WebViewHost::new(settings.adblock_enabled)` and `webview_host.set_adblock_enabled(...)` in `persist_settings()` so toggling AdBlock in Settings or Command Palette updates all live WebView2 tabs immediately.
+  4. **Versioned Release (`v0.4.5`):** Bumped versions to `0.4.5` and packaged `dist/Aether-0.4.5-win64.zip` while preserving `0.3.0`–`0.4.4`.
+- **Where:** `crates/engine-net/src/adblock.rs`, `crates/browser-app/src/webview_host.rs`, `crates/browser-app/src/main.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
+- **Why:** Previously `AdBlocker` only ran inside the custom pure-Rust engine, leaving WebView2 pages unprotected against ads, popups, and trackers.

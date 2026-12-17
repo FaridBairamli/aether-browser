@@ -444,7 +444,7 @@ impl AetherApp {
             main_hwnd: None,
             sidebar_anim_w: 52.0,
             last_wv_clip_px: 0,
-            webview_host: WebViewHost::new(),
+            webview_host: WebViewHost::new(settings.adblock_enabled),
             favicons: HashMap::new(),
             favicon_requested: HashSet::new(),
             app_logo_tex,
@@ -1493,6 +1493,7 @@ if ($h -ne [IntPtr]::Zero) {{
     fn persist_settings(&mut self, ctx: &egui::Context) {
         self.settings.dark_mode = self.settings.theme.is_dark();
         self.adblocker.enabled = self.settings.adblock_enabled;
+        self.webview_host.set_adblock_enabled(self.settings.adblock_enabled);
         self.http = HttpClient::with_privacy(
             doh_from_pref(self.settings.doh_provider),
             self.settings.block_third_party_cookies,
