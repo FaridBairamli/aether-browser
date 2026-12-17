@@ -105,6 +105,8 @@ pub struct SavedTab {
     pub pinned: bool,
     #[serde(default = "default_workspace_id")]
     pub workspace_id: String,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 fn default_workspace_id() -> String {
@@ -139,6 +141,67 @@ pub enum StartupMode {
     RestoreSession,
     NewTab,
     CustomHomepage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AiProvider {
+    Gemini,
+    Claude,
+    OpenAi,
+    Kimi,
+    CustomOpenAi,
+}
+
+impl AiProvider {
+    pub fn all() -> &'static [AiProvider] {
+        &[
+            AiProvider::Gemini,
+            AiProvider::Claude,
+            AiProvider::OpenAi,
+            AiProvider::Kimi,
+            AiProvider::CustomOpenAi,
+        ]
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            AiProvider::Gemini => "Gemini",
+            AiProvider::Claude => "Claude",
+            AiProvider::OpenAi => "ChatGPT",
+            AiProvider::Kimi => "Kimi",
+            AiProvider::CustomOpenAi => "Custom",
+        }
+    }
+
+    pub fn default_model(self) -> &'static str {
+        match self {
+            AiProvider::Gemini => "gemini-2.5-flash",
+            AiProvider::Claude => "claude-3-7-sonnet-latest",
+            AiProvider::OpenAi => "gpt-4o-mini",
+            AiProvider::Kimi => "moonshot-v1-8k",
+            AiProvider::CustomOpenAi => "gpt-4o-mini",
+        }
+    }
+
+    pub fn default_base_url(self) -> &'static str {
+        match self {
+            AiProvider::Gemini => "https://generativelanguage.googleapis.com",
+            AiProvider::Claude => "https://api.anthropic.com/v1/messages",
+            AiProvider::OpenAi => "https://api.openai.com/v1/chat/completions",
+            AiProvider::Kimi => "https://api.moonshot.cn/v1/chat/completions",
+            AiProvider::CustomOpenAi => "http://127.0.0.1:11434/v1/chat/completions",
+        }
+    }
+
+    pub fn env_var_name(self) -> &'static str {
+        match self {
+            AiProvider::Gemini => "GEMINI_API_KEY",
+            AiProvider::Claude => "ANTHROPIC_API_KEY",
+            AiProvider::OpenAi => "OPENAI_API_KEY",
+            AiProvider::Kimi => "MOONSHOT_API_KEY",
+            AiProvider::CustomOpenAi => "CUSTOM_AI_API_KEY",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +333,30 @@ pub struct BrowserSettings {
     pub send_do_not_track: bool,
     #[serde(default = "default_true")]
     pub https_only_mode: bool,
+    #[serde(default = "default_ai_provider")]
+    pub ai_provider: AiProvider,
+    #[serde(default)]
+    pub ai_api_key: String,
+    #[serde(default)]
+    pub ai_model: String,
+    #[serde(default)]
+    pub ai_base_url: String,
+    #[serde(default = "default_true")]
+    pub strip_tracking_params: bool,
+    #[serde(default = "default_true")]
+    pub auto_reject_cookies: bool,
+    #[serde(default)]
+    pub adblock_allowlist: Vec<String>,
+    #[serde(default)]
+    pub adblock_custom_rules: Vec<String>,
+    #[serde(default)]
+    pub site_zooms: std::collections::HashMap<String, u32>,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+}
+
+fn default_ai_provider() -> AiProvider {
+    AiProvider::Gemini
 }
 
 fn default_theme() -> ThemePreset {
@@ -352,6 +439,16 @@ impl Default for BrowserSettings {
             smooth_scrolling: true,
             send_do_not_track: true,
             https_only_mode: true,
+            ai_provider: AiProvider::Gemini,
+            ai_api_key: String::new(),
+            ai_model: String::new(),
+            ai_base_url: String::new(),
+            strip_tracking_params: true,
+            auto_reject_cookies: true,
+            adblock_allowlist: Vec::new(),
+            adblock_custom_rules: Vec::new(),
+            site_zooms: std::collections::HashMap::new(),
+            auto_check_updates: true,
         }
     }
 }

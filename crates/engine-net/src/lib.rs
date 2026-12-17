@@ -387,9 +387,59 @@ fn hex_digit(v: u8) -> char {
     }
 }
 
+/// Strips known tracking query parameters (`utm_*`, `fbclid`, `gclid`, `si`, etc.)
+/// while preserving all legitimate query parameters.
+pub fn strip_tracking_params(raw_url: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw_url) else {
+        return raw_url.to_string();
+    };
+    if parsed.query().is_none() {
+        return raw_url.to_string();
+    }
+    const TRACKING_KEYS: &[&str] = &[
+        "fbclid", "gclid", "dclid", "msclkid", "yclid", "twclid", "igshid", "mc_cid", "mc_eid",
+        "mkt_tok", "si", "ref_src", "ref_url", "spm", "vero_id", "_hsenc", "_hsmi", "oly_enc_id",
+        "oly_anon_id", "rb_clickid", "wickedid",
+    ];
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(k, _)| {
+            let kl = k.to_ascii_lowercase();
+            !kl.starts_with("utm_") && !TRACKING_KEYS.contains(&kl.as_str())
+        })
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if pairs.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in pairs {
+            ser.append_pair(&k, &v);
+        }
+        parsed.set_query(Some(&ser.finish()));
+    }
+    parsed.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_tracking_query_params_cleanly() {
+        assert_eq!(
+            strip_tracking_params("https://example.com/post?id=42&utm_source=twitter&fbclid=abc"),
+            "https://example.com/post?id=42"
+        );
+        assert_eq!(
+            strip_tracking_params("https://youtu.be/dQw4w9WgXcQ?si=xyz123"),
+            "https://youtu.be/dQw4w9WgXcQ"
+        );
+        assert_eq!(
+            strip_tracking_params("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30"
+        );
+    }
 
     #[test]
     fn resolves_urls_and_searches() {

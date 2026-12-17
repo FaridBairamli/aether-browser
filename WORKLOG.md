@@ -264,3 +264,29 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   3. **Versioned Release (`v0.5.1`):** Bumped workspace, installer, and README versions to `0.5.1` and packaged `dist/Aether-0.5.1-win64.zip` while preserving `0.3.0`–`0.5.0`.
 - **Where:** `crates/browser-app/src/theme.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
 - **Why:** Selected option pills in `aether://settings` rendered pale cyan text on a white accent fill, and unchecked checkboxes blended into the card background.
+
+---
+
+## 2026-12-18 — v1.0.0: Major Feature Release (19 New Features + Multi-AI + Visual MCP)
+
+- **What:**
+  1. **Tab Drag-and-Drop Reordering & Tab Groups (#1):** Live drag-to-reorder tabs in the left sidebar + right-click group assignment (`[Research]`).
+  2. **Closed Tab History (#2):** `Ctrl+Shift+T` reopens recently closed tabs (up to 25-tab stack).
+  3. **In-Page Find Bar (#3):** `Ctrl+F` top bar with live match counter (`window.__aetherFind`), Next/Prev, and `Esc` while keeping WebView2 visible.
+  4. **Live Audio Indicator & 1-Click Mute (#4):** WebView2 IPC detects active playing `<video>`/`<audio>` and shows a clickable `🔊`/`🔇` toggle on the tab row and context menu.
+  5. **Picture-in-Picture (#5):** Right-click tab → `Picture-in-Picture` invokes native video PiP.
+  6. **Downloads Quick Popover (#6):** Clicking `↓` beside the search bar opens recent downloads with 1-click **Open** & **Folder** (`explorer /select,`).
+  7. **Bitwarden Vault 1-Click Autofill (#8):** Matching saved logins show a **`Fill`** chip in the address bar that injects username & password into WebView2 login forms with SPA `input`/`change` events.
+  8. **Per-Site Page Zoom (#9):** `Ctrl+`/`Ctrl-`/`Ctrl+0` saves per-domain zoom levels with an inline zoom reset chip in the address bar.
+  9. **Tab Preview Hover Cards & Duplicate Tab (#10):** Sidebar-clamped hover preview card + Duplicate Tab in context menu.
+  10. **Live Blocked-Ad Counter, Site Allowlist & Custom Rules (#11):** Real-time WebView2 IPC blocked count (`🛡 N`), 1-click "Pause AdBlock on site", and custom block domains in Settings.
+  11. **Auto-Reject Cookie Consent Banners (#12):** Built-in `document_start` consent-banner rejector for OneTrust, Cookiebot, Didomi, Quantcast, Google, and generic reject buttons.
+  12. **URL Tracking Parameter Stripper (#13):** `strip_tracking_params()` in `engine-net` removes `utm_*`, `fbclid`, `gclid`, `si`, `ref_*`, etc. on navigation (with unit test).
+  13. **Screenshot Modes (#14):** `Ctrl+Shift+S` opens a 3-mode capture popover: Save Window PNG, Copy Window to Clipboard, and Open Screenshots Folder.
+  14. **Task Manager (`aether://tasks`, `Shift+Esc`) (#15):** Displays live Aether shell RAM (`K32GetProcessMemoryInfo`), live WebView2 count, per-tab status/blocked ads, and 1-click Hibernate/Close.
+  15. **Visual MCP Tools (#16):** Added `aether_screenshot`, `aether_click`, `aether_type`, and `aether_scroll` (11 total MCP tools across HTTP & `--mcp-stdio`).
+  16. **Multi-AI Assistant + Multi-Tab Workspace Research (#18):** Switch between **Gemini, Claude, ChatGPT, Kimi, and Custom OpenAI-compatible** providers directly in the AI sidebar or Settings, with an "All Workspace Tabs" research toggle.
+  17. **Built-in 1-Click Extension Store (#19):** 5 ready-to-install extensions in the Extensions popover (*Page Word Counter*, *Dark Reader Lite*, *SponsorBlock Lite*, *Focus Reading Width*, *Clean JSON & Code Contrast*).
+  18. **Built-in GitHub Auto-Updater (#20):** Checks GitHub Releases on startup and surfaces an `↑ vX.Y.Z` update pill in the top bar.
+- **Where:** `Cargo.toml`, `README.md`, `crates/engine-net/`, `crates/browser-storage/`, `crates/browser-plugins/`, `crates/browser-ai/`, `crates/browser-app/`.
+- **Why:** Deliver the complete **Aether Browser v1.0.0** flagship desktop release.

@@ -137,6 +137,75 @@ impl PluginHost {
             .cloned()
             .collect()
     }
+
+    /// Built-in 1-click extension catalog for the Extensions Store.
+    pub fn builtin_catalog() -> Vec<PluginManifest> {
+        vec![
+            PluginManifest {
+                id: "aether-word-counter".to_string(),
+                name: "Page Word Counter".to_string(),
+                version: "1.0.0".to_string(),
+                description: "Logs the active page's word count and reading time to the JS Console.".to_string(),
+                permissions: vec!["page:read".to_string(), "console:log".to_string()],
+                match_urls: vec!["*".to_string()],
+                inject_css: String::new(),
+                inject_js: "var w=document.bodyText.trim().split(/\\s+/).filter(Boolean).length;console.log('[Word Counter]',document.title,'-',w,'words');".to_string(),
+                enabled: true,
+            },
+            PluginManifest {
+                id: "aether-dark-reader-lite".to_string(),
+                name: "Dark Reader Lite".to_string(),
+                version: "1.0.0".to_string(),
+                description: "Applies a gentle dark carbon reading surface to bright websites.".to_string(),
+                permissions: vec!["css:inject".to_string()],
+                match_urls: vec!["*".to_string()],
+                inject_css: "body { background-color: #12141a !important; color: #e2e8f0 !important; } a { color: #818cf8 !important; }".to_string(),
+                inject_js: String::new(),
+                enabled: true,
+            },
+            PluginManifest {
+                id: "aether-sponsorblock-lite".to_string(),
+                name: "SponsorBlock Lite (YouTube)".to_string(),
+                version: "1.0.0".to_string(),
+                description: "Auto-hides YouTube promo shelves, shorts clutter, and sponsor banners.".to_string(),
+                permissions: vec!["css:inject".to_string()],
+                match_urls: vec!["*.youtube.com".to_string()],
+                inject_css: "ytd-merch-shelf-renderer, ytd-reel-shelf-renderer, ytd-statement-banner-renderer { display: none !important; }".to_string(),
+                inject_js: String::new(),
+                enabled: true,
+            },
+            PluginManifest {
+                id: "aether-focus-reader".to_string(),
+                name: "Focus Reading Width".to_string(),
+                version: "1.0.0".to_string(),
+                description: "Centers long articles with comfortable line-height for effortless reading.".to_string(),
+                permissions: vec!["css:inject".to_string()],
+                match_urls: vec!["*".to_string()],
+                inject_css: "article, main { max-width: 78ch; margin-left: auto; margin-right: auto; line-height: 1.68; }".to_string(),
+                inject_js: String::new(),
+                enabled: true,
+            },
+            PluginManifest {
+                id: "aether-json-viewer".to_string(),
+                name: "Clean JSON & Code Contrast".to_string(),
+                version: "1.0.0".to_string(),
+                description: "Enhances monospace readability on raw JSON, code blocks, and API pages.".to_string(),
+                permissions: vec!["css:inject".to_string()],
+                match_urls: vec!["*".to_string()],
+                inject_css: "pre, code { font-family: Consolas, monospace !important; line-height: 1.5 !important; }".to_string(),
+                inject_js: String::new(),
+                enabled: true,
+            },
+        ]
+    }
+
+    pub fn install_from_catalog(&mut self, id: &str) -> Result<bool, PluginError> {
+        if let Some(manifest) = Self::builtin_catalog().into_iter().find(|p| p.id == id) {
+            self.save_plugin(manifest)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 fn matches_pattern(pattern: &str, url: &str) -> bool {

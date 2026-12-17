@@ -205,6 +205,7 @@ pub const BLOCKED_PATH_PATTERNS: &[&str] = &[
 pub struct AdBlocker {
     pub enabled: bool,
     blocked_domains: HashSet<String>,
+    allowlist: HashSet<String>,
     custom_rules: Vec<String>,
 }
 
@@ -223,7 +224,40 @@ impl AdBlocker {
         Self {
             enabled,
             blocked_domains,
+            allowlist: HashSet::new(),
             custom_rules: Vec::new(),
+        }
+    }
+
+    pub fn set_allowlist(&mut self, domains: &[String]) {
+        self.allowlist = domains
+            .iter()
+            .map(|d| d.trim().to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect();
+    }
+
+    pub fn is_allowlisted(&self, host: &str) -> bool {
+        let mut slice = host.trim().to_ascii_lowercase();
+        loop {
+            if self.allowlist.contains(&slice) {
+                return true;
+            }
+            match slice.find('.') {
+                Some(idx) => slice = slice[idx + 1..].to_string(),
+                None => return false,
+            }
+        }
+    }
+
+    pub fn set_custom_rules(&mut self, rules: &[String]) {
+        self.blocked_domains = DEFAULT_BLOCKED_DOMAINS
+            .iter()
+            .map(|d| d.to_string())
+            .collect();
+        self.custom_rules.clear();
+        for r in rules {
+            self.add_custom_domain(r);
         }
     }
 

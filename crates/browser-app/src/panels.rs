@@ -1,5 +1,5 @@
 use crate::theme::{icon_button, pill_chip, truncate, Palette};
-use browser_storage::Storage;
+use browser_storage::{AiProvider, Storage};
 use egui::{
     Align, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, RichText, ScrollArea, Stroke,
     TextEdit, Vec2,
@@ -93,6 +93,7 @@ pub struct RightPanelState {
     pub active_tab: RightPanelTab,
     pub ai_prompt: String,
     pub ai_loading: bool,
+    pub ai_all_tabs: bool,
     pub ai_messages: Vec<AiMessage>,
     pub note_title: String,
     pub note_body: String,
@@ -110,6 +111,7 @@ impl Default for RightPanelState {
             active_tab: RightPanelTab::Gemini,
             ai_prompt: String::new(),
             ai_loading: false,
+            ai_all_tabs: false,
             ai_messages: Vec::new(),
             note_title: String::new(),
             note_body: String::new(),
@@ -123,7 +125,8 @@ impl Default for RightPanelState {
 }
 
 pub enum RightPanelAction {
-    AskGemini(String),
+    AskAi { prompt: String, all_tabs: bool },
+    SwitchAiProvider(AiProvider),
     ClipActivePage,
     Toast(String),
 }
@@ -369,7 +372,8 @@ pub fn render_right_drawer(
     p: Palette,
     state: &mut RightPanelState,
     storage: Option<&Storage>,
-    has_gemini_key: bool,
+    active_provider: AiProvider,
+    has_ai_key: bool,
 ) -> Option<RightPanelAction> {
     if !state.open {
         return None;
@@ -379,7 +383,7 @@ pub fn render_right_drawer(
 
     egui::SidePanel::right("right_productivity_drawer")
         .resizable(true)
-        .default_width(340.0)
+        .default_width(348.0)
         .width_range(280.0..=520.0)
         .frame(
             Frame::new()
@@ -389,7 +393,7 @@ pub fn render_right_drawer(
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.active_tab, RightPanelTab::Gemini, "Gemini AI");
+                ui.selectable_value(&mut state.active_tab, RightPanelTab::Gemini, format!("{} AI", active_provider.name()));
                 ui.selectable_value(&mut state.active_tab, RightPanelTab::Notes, "Notes");
                 ui.selectable_value(&mut state.active_tab, RightPanelTab::Vault, "Vault");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -403,31 +407,62 @@ pub fn render_right_drawer(
 
             match state.active_tab {
                 RightPanelTab::Gemini => {
-                    if !has_gemini_key {
+                    // Live Multi-AI Provider selector strip
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                        for &prov in AiProvider::all() {
+                            let sel = prov == active_provider;
+                            if pill_chip(ui, prov.name(), p, sel).clicked() && !sel {
+                                action = Some(RightPanelAction::SwitchAiProvider(prov));
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    // Multi-Tab AI Research Mode toggle (#18)
+                    ui.checkbox(
+                        &mut state.ai_all_tabs,
+                        "Research across all open tabs in this workspace",
+                    );
+                    ui.add_space(6.0);
+
+                    if !has_ai_key && active_provider != AiProvider::CustomOpenAi {
                         Frame::new()
                             .fill(p.accent_soft)
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::same(10))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("Add your Gemini API key in Settings (⚙) or set GEMINI_API_KEY to activate live AI page analysis.")
-                                        .size(12.0)
-                                        .color(p.text),
+                                    RichText::new(format!(
+                                        "Add your {} API key in Settings → AI & MCP (or set {}).",
+                                        active_provider.name(),
+                                        active_provider.env_var_name()
+                                    ))
+                                    .size(12.0)
+                                    .color(p.text),
                                 );
                             });
                         ui.add_space(8.0);
                     }
 
-                    ui.horizontal(|ui| {
-                        if pill_chip(ui, "Summarize Page", p, true).clicked() && !state.ai_loading {
-                            action = Some(RightPanelAction::AskGemini(
-                                "Summarize this page in 4 concise bullet points.".to_string(),
-                            ));
+                    ui.horizontal_wrapped(|ui| {
+                        let sum_lbl = if state.ai_all_tabs { "Compare All Tabs" } else { "Summarize Page" };
+                        let sum_prompt = if state.ai_all_tabs {
+                            "Compare and synthesize the key information across all my open workspace tabs."
+                        } else {
+                            "Summarize this page in 4 concise bullet points."
+                        };
+                        if pill_chip(ui, sum_lbl, p, true).clicked() && !state.ai_loading {
+                            action = Some(RightPanelAction::AskAi {
+                                prompt: sum_prompt.to_string(),
+                                all_tabs: state.ai_all_tabs,
+                            });
                         }
-                        if pill_chip(ui, "Key Links", p, false).clicked() && !state.ai_loading {
-                            action = Some(RightPanelAction::AskGemini(
-                                "What are the main topics and key takeaways on this page?".to_string(),
-                            ));
+                        if pill_chip(ui, "Key Takeaways", p, false).clicked() && !state.ai_loading {
+                            action = Some(RightPanelAction::AskAi {
+                                prompt: "What are the main topics and key takeaways?".to_string(),
+                                all_tabs: state.ai_all_tabs,
+                            });
                         }
                     });
                     ui.add_space(8.0);
@@ -438,9 +473,12 @@ pub fn render_right_drawer(
                         .show(ui, |ui| {
                             if state.ai_messages.is_empty() {
                                 ui.label(
-                                    RichText::new("Ask Gemini anything about the active page—page title, URL, and text are automatically attached.")
-                                        .size(12.5)
-                                        .color(p.text_muted),
+                                    RichText::new(format!(
+                                        "Ask {} anything—active page (or all workspace tabs) context is automatically attached.",
+                                        active_provider.name()
+                                    ))
+                                    .size(12.5)
+                                    .color(p.text_muted),
                                 );
                             }
                             for msg in &state.ai_messages {
@@ -466,7 +504,11 @@ pub fn render_right_drawer(
                             if state.ai_loading {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
-                                    ui.label(RichText::new("Gemini is thinking…").size(12.0).color(p.text_muted));
+                                    ui.label(
+                                        RichText::new(format!("{} is thinking…", active_provider.name()))
+                                            .size(12.0)
+                                            .color(p.text_muted),
+                                    );
                                 });
                             }
                         });
@@ -476,7 +518,7 @@ pub fn render_right_drawer(
                             let resp = ui.add_sized(
                                 Vec2::new((ui.available_width() - 62.0).max(120.0), 30.0),
                                 TextEdit::singleline(&mut state.ai_prompt)
-                                    .hint_text("Ask Gemini about this page…"),
+                                    .hint_text(format!("Ask {}…", active_provider.name())),
                             );
                             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                             if (enter || pill_chip(ui, "Ask", p, true).clicked())
@@ -484,7 +526,10 @@ pub fn render_right_drawer(
                                 && !state.ai_loading
                             {
                                 let prompt = std::mem::take(&mut state.ai_prompt);
-                                action = Some(RightPanelAction::AskGemini(prompt));
+                                action = Some(RightPanelAction::AskAi {
+                                    prompt,
+                                    all_tabs: state.ai_all_tabs,
+                                });
                             }
                         });
                     });

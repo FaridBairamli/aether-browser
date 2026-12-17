@@ -6,14 +6,14 @@ mod webview_host;
 mod win32_utils;
 
 use browser_ai::{
-    ask_gemini, start_control_server, BrowserSnapshot, ControlServerHandle, LinkSummary,
-    RemoteCommand, TabSummary,
+    ask_ai, check_github_update, start_control_server, AiProviderKind, BrowserSnapshot,
+    ControlServerHandle, LinkSummary, RemoteCommand, TabSummary, UpdateInfo,
 };
 use browser_plugins::{PluginHost, PluginManifest};
 use browser_storage::sync::{export_encrypted_sync, import_encrypted_sync};
 use browser_storage::{
-    BrowserSettings, DohPref, NewTabMode, SavedSession, SavedTab, SearchEnginePref, StartupMode,
-    Storage, TabPosition, ThemePreset, Workspace,
+    AiProvider, BrowserSettings, DohPref, NewTabMode, SavedSession, SavedTab, SearchEnginePref,
+    StartupMode, Storage, TabPosition, ThemePreset, Workspace,
 };
 use eframe::egui;
 use egui::{
@@ -25,7 +25,10 @@ use engine_css::{compute_styles, parse_stylesheet, StyledTree};
 use engine_html::{parse_html, Document, NodeKind};
 use engine_js::{matches_url_pattern, ConsoleLevel, JsConsoleEntry, JsRuntime};
 use engine_layout::{layout_document, LayoutOutput};
-use engine_net::{resolve_input, resolve_url, AdBlocker, DohProvider, HttpClient, SearchEngine};
+use engine_net::{
+    resolve_input, resolve_url, strip_tracking_params, AdBlocker, DohProvider, HttpClient,
+    SearchEngine,
+};
 use engine_render::{decode_image_to_color_image, paint_page};
 use panels::{
     render_devtools_panel, render_reader_mode, render_right_drawer, AiMessage, DevToolsUiState,
@@ -41,10 +44,11 @@ use theme::{
     install_windows_fonts, paint_clock_icon, paint_search_icon, pill_chip, site_badge, truncate,
     window_control_btn, Palette, WinControlKind,
 };
-use webview_host::{should_auto_webview, WebViewHost};
+use webview_host::{should_auto_webview, WebViewHost, WebViewIpcEvent};
 use win32_utils::{
-    clip_child_webviews_left, hwnd_from_frame, is_win_key_down, reclaim_keyboard_focus,
-    snap_window, start_window_drag, trim_windows_working_set, SnapDirection,
+    clip_child_webviews_left, get_process_memory_mb, hwnd_from_frame, is_win_key_down,
+    reclaim_keyboard_focus, snap_window, start_window_drag, trim_windows_working_set,
+    SnapDirection,
 };
 
 const APP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/aether.png");
@@ -162,6 +166,7 @@ enum WorkerEvent {
         domain: String,
         image: ColorImage,
     },
+    UpdateAvailable(UpdateInfo),
     Toast(String),
 }
 
@@ -191,6 +196,9 @@ struct Tab {
     reader_mode: bool,
     use_webview2: bool,
     workspace_id: String,
+    group: Option<String>,
+    audio_playing: bool,
+    muted: bool,
     blocked_count: usize,
     last_load_ms: Option<u64>,
     history: Vec<String>,
@@ -220,6 +228,9 @@ impl Tab {
             reader_mode: false,
             use_webview2: false,
             workspace_id,
+            group: None,
+            audio_playing: false,
+            muted: false,
             blocked_count: 0,
             last_load_ms: None,
             history: vec![initial_url],
@@ -290,6 +301,7 @@ fn internal_title(url: &str) -> Option<String> {
         "aether://downloads" => Some("Downloads".to_string()),
         "aether://plugins" => Some("Plugins & Scripts".to_string()),
         "aether://settings" => Some("Settings".to_string()),
+        "aether://tasks" => Some("Task Manager".to_string()),
         _ => None,
     }
 }
@@ -404,6 +416,17 @@ struct AetherApp {
     sidebar_anim_w: f32,
     last_wv_clip_px: i32,
     webview_host: WebViewHost,
+    ipc_rx: Receiver<WebViewIpcEvent>,
+    closed_tabs: Vec<SavedTab>,
+    dragging_tab: Option<usize>,
+    show_find_bar: bool,
+    find_query: String,
+    find_count: usize,
+    show_downloads_popover: bool,
+    downloads_btn_rect: Rect,
+    show_screenshot_popover: bool,
+    available_update: Option<UpdateInfo>,
+    custom_adblock_rule_input: String,
     favicons: HashMap<String, TextureHandle>,
     favicon_requested: HashSet<String>,
     app_logo_tex: Option<TextureHandle>,
@@ -458,13 +481,34 @@ impl AetherApp {
 
         apply_theme(&cc.egui_ctx, settings.theme);
 
-        let adblocker = AdBlocker::new(settings.adblock_enabled);
+        let (ipc_tx, ipc_rx) = mpsc::channel();
+        let mut adblocker = AdBlocker::new(settings.adblock_enabled);
+        adblocker.set_allowlist(&settings.adblock_allowlist);
+        adblocker.set_custom_rules(&settings.adblock_custom_rules);
+        let webview_host = WebViewHost::new(
+            settings.adblock_enabled,
+            settings.auto_reject_cookies,
+            settings.adblock_allowlist.clone(),
+            settings.adblock_custom_rules.clone(),
+            Some(ipc_tx),
+        );
+
         let http = HttpClient::with_privacy(
             doh_from_pref(settings.doh_provider),
             settings.block_third_party_cookies,
         );
 
         let (tx, rx) = mpsc::channel();
+        if settings.auto_check_updates {
+            let tx_upd = tx.clone();
+            let ctx_upd = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                if let Some(info) = check_github_update(env!("CARGO_PKG_VERSION")) {
+                    let _ = tx_upd.send(WorkerEvent::UpdateAvailable(info));
+                    ctx_upd.request_repaint();
+                }
+            });
+        }
         let mcp_snapshot = Arc::new(Mutex::new(BrowserSnapshot::default()));
         let (mcp_tx, mcp_rx) = mpsc::channel();
         let wake_ctx = cc.egui_ctx.clone();
@@ -507,7 +551,18 @@ impl AetherApp {
             main_hwnd: None,
             sidebar_anim_w: 52.0,
             last_wv_clip_px: 0,
-            webview_host: WebViewHost::new(settings.adblock_enabled),
+            webview_host,
+            ipc_rx,
+            closed_tabs: Vec::new(),
+            dragging_tab: None,
+            show_find_bar: false,
+            find_query: String::new(),
+            find_count: 0,
+            show_downloads_popover: false,
+            downloads_btn_rect: Rect::NOTHING,
+            show_screenshot_popover: false,
+            available_update: None,
+            custom_adblock_rule_input: String::new(),
             favicons: HashMap::new(),
             favicon_requested: HashSet::new(),
             app_logo_tex,
@@ -712,6 +767,19 @@ impl AetherApp {
             self.update_mcp_snapshot();
             return;
         }
+        let removed = &self.tabs[idx];
+        if !removed.is_private && !removed.url.starts_with("aether://") {
+            self.closed_tabs.push(SavedTab {
+                url: removed.url.clone(),
+                title: removed.title.clone(),
+                pinned: removed.pinned,
+                workspace_id: removed.workspace_id.clone(),
+                group: removed.group.clone(),
+            });
+            if self.closed_tabs.len() > 25 {
+                self.closed_tabs.remove(0);
+            }
+        }
         let removed_id = self.tabs[idx].id;
         self.webview_host.close_tab(removed_id);
         self.tabs.remove(idx);
@@ -723,6 +791,56 @@ impl AetherApp {
         self.sync_address_bar();
         self.persist_session();
         self.update_mcp_snapshot();
+    }
+
+    fn reopen_closed_tab(&mut self, ctx: &egui::Context) {
+        if let Some(saved) = self.closed_tabs.pop() {
+            self.open_new_tab(saved.url, false, ctx);
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.group = saved.group;
+                tab.pinned = saved.pinned;
+            }
+            self.show_toast("Reopened closed tab (Ctrl+Shift+T)");
+        } else {
+            self.show_toast("No recently closed tabs");
+        }
+    }
+
+    fn active_site_zoom(&self) -> u32 {
+        let url = &self.tabs[self.active_tab].url;
+        if url.starts_with("aether://") {
+            return 100;
+        }
+        let domain = domain_from_url(url);
+        self.settings
+            .site_zooms
+            .get(&domain)
+            .copied()
+            .unwrap_or(self.settings.default_zoom_percent)
+    }
+
+    fn adjust_active_zoom(&mut self, delta: i32, reset: bool, ctx: &egui::Context) {
+        let tab = &self.tabs[self.active_tab];
+        if tab.url.starts_with("aether://") {
+            return;
+        }
+        let domain = domain_from_url(&tab.url);
+        let cur = self.active_site_zoom() as i32;
+        let next = if reset {
+            100
+        } else {
+            (cur + delta).clamp(50, 200) as u32
+        };
+        if next == self.settings.default_zoom_percent {
+            self.settings.site_zooms.remove(&domain);
+        } else {
+            self.settings.site_zooms.insert(domain, next);
+        }
+        if tab.use_webview2 {
+            self.webview_host.set_zoom(tab.id, next);
+        }
+        self.persist_settings(ctx);
+        self.show_toast(format!("Zoom: {next}%"));
     }
 
     fn hibernate_inactive_tabs(&mut self) {
@@ -797,7 +915,12 @@ impl AetherApp {
         self.navigate_tab(self.active_tab, target, true, ctx);
     }
 
-    fn navigate_tab(&mut self, idx: usize, url: String, push_history: bool, ctx: &egui::Context) {
+    fn navigate_tab(&mut self, idx: usize, mut url: String, push_history: bool, ctx: &egui::Context) {
+        if self.settings.strip_tracking_params
+            && (url.starts_with("http://") || url.starts_with("https://"))
+        {
+            url = strip_tracking_params(&url);
+        }
         if idx >= self.tabs.len() {
             return;
         }
@@ -1093,6 +1216,66 @@ if ($h -ne [IntPtr]::Zero) {{
                 "Screenshot failed".to_string()
             };
             let _ = tx.send(WorkerEvent::Toast(msg));
+            egui_ctx.request_repaint();
+        });
+    }
+
+    fn take_screenshot_to_clipboard(&self, ctx: &egui::Context) {
+        let tx = self.tx.clone();
+        let egui_ctx = ctx.clone();
+        let pid = std::process::id();
+
+        std::thread::spawn(move || {
+            let script = format!(
+                r#"Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class AetherClipShot {{
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT {{ public int Left, Top, Right, Bottom; }}
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc f, IntPtr l);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    public static IntPtr Find(uint pid) {{
+        IntPtr best = IntPtr.Zero; int area = 0;
+        EnumWindows((h, l) => {{
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h)) {{
+                RECT r; if (GetWindowRect(h, out r)) {{
+                    int a = (r.Right - r.Left) * (r.Bottom - r.Top);
+                    if (a > area) {{ area = a; best = h; }}
+                }}
+            }}
+            return true;
+        }}, IntPtr.Zero);
+        return best;
+    }}
+}}
+"@
+$h = [AetherClipShot]::Find({pid})
+if ($h -ne [IntPtr]::Zero) {{
+    $r = New-Object AetherClipShot+RECT
+    [AetherClipShot]::GetWindowRect($h, [ref]$r) | Out-Null
+    $bmp = New-Object System.Drawing.Bitmap ([Math]::Max(1,$r.Right-$r.Left)), ([Math]::Max(1,$r.Bottom-$r.Top))
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    [AetherClipShot]::PrintWindow($h, $hdc, 2) | Out-Null
+    $g.ReleaseHdc($hdc); $g.Dispose()
+    [System.Windows.Forms.Clipboard]::SetImage($bmp); $bmp.Dispose()
+}}"#
+            );
+            let ok = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", &script])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            let _ = tx.send(WorkerEvent::Toast(if ok {
+                "Screenshot copied to clipboard".to_string()
+            } else {
+                "Clipboard screenshot failed".to_string()
+            }));
             egui_ctx.request_repaint();
         });
     }
@@ -1469,7 +1652,30 @@ if ($h -ne [IntPtr]::Zero) {{
                     );
                     self.favicons.insert(domain, handle);
                 }
+                WorkerEvent::UpdateAvailable(info) => {
+                    self.available_update = Some(info);
+                }
                 WorkerEvent::Toast(msg) => self.show_toast(msg),
+            }
+        }
+
+        // Drain WebView2 IPC telemetry (live ad-blocked count, audio playback state, find count)
+        while let Ok(ev) = self.ipc_rx.try_recv() {
+            match ev {
+                WebViewIpcEvent::AdBlocked { tab_id, delta } => {
+                    self.total_blocked += delta;
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.blocked_count += delta;
+                    }
+                }
+                WebViewIpcEvent::AudioState { tab_id, playing } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.audio_playing = playing;
+                    }
+                }
+                WebViewIpcEvent::FindCount { count } => {
+                    self.find_count = count;
+                }
             }
         }
 
@@ -1503,6 +1709,22 @@ if ($h -ne [IntPtr]::Zero) {{
                 }
                 RemoteCommand::TakeScreenshot => {
                     self.take_screenshot(ctx);
+                }
+                RemoteCommand::ClickSelector(sel) => {
+                    let tid = self.tabs[self.active_tab].id;
+                    self.webview_host.click_selector(tid, &sel);
+                }
+                RemoteCommand::TypeSelector {
+                    selector,
+                    text,
+                    submit,
+                } => {
+                    let tid = self.tabs[self.active_tab].id;
+                    self.webview_host.type_selector(tid, &selector, &text, submit);
+                }
+                RemoteCommand::ScrollPage(dy) => {
+                    let tid = self.tabs[self.active_tab].id;
+                    self.webview_host.scroll_page(tid, dy);
                 }
             }
             snapshot_dirty = true;
@@ -1548,6 +1770,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     title: t.title.clone(),
                     pinned: t.pinned,
                     workspace_id: t.workspace_id.clone(),
+                    group: t.group.clone(),
                 })
                 .collect();
             let session = SavedSession {
@@ -1563,7 +1786,14 @@ if ($h -ne [IntPtr]::Zero) {{
     fn persist_settings(&mut self, ctx: &egui::Context) {
         self.settings.dark_mode = self.settings.theme.is_dark();
         self.adblocker.enabled = self.settings.adblock_enabled;
-        self.webview_host.set_adblock_enabled(self.settings.adblock_enabled);
+        self.adblocker.set_allowlist(&self.settings.adblock_allowlist);
+        self.adblocker.set_custom_rules(&self.settings.adblock_custom_rules);
+        self.webview_host.sync_privacy_settings(
+            self.settings.adblock_enabled,
+            self.settings.auto_reject_cookies,
+            &self.settings.adblock_allowlist,
+            &self.settings.adblock_custom_rules,
+        );
         self.http = HttpClient::with_privacy(
             doh_from_pref(self.settings.doh_provider),
             self.settings.block_third_party_cookies,
@@ -1593,6 +1823,11 @@ if ($h -ne [IntPtr]::Zero) {{
         let mut toggle_devtools = false;
         let mut toggle_reader = false;
         let mut screenshot = false;
+        let mut reopen_closed = false;
+        let mut toggle_find = false;
+        let mut open_tasks = false;
+        let mut zoom_delta: i32 = 0;
+        let mut zoom_reset = false;
         let mut snap_dir: Option<SnapDirection> = None;
         let mut vim_scroll: f32 = 0.0;
         let win_down = is_win_key_down();
@@ -1633,8 +1868,25 @@ if ($h -ne [IntPtr]::Zero) {{
             if i.modifiers.ctrl && i.key_pressed(Key::Backslash) {
                 toggle_split = true;
             }
-            if i.modifiers.ctrl && i.key_pressed(Key::T) {
+            if i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::T) {
+                reopen_closed = true;
+            } else if i.modifiers.ctrl && i.key_pressed(Key::T) {
                 new_tab = true;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::F) {
+                toggle_find = true;
+            }
+            if i.modifiers.shift && i.key_pressed(Key::Escape) {
+                open_tasks = true;
+            }
+            if i.modifiers.ctrl && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
+                zoom_delta = 10;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::Minus) {
+                zoom_delta = -10;
+            }
+            if i.modifiers.ctrl && i.key_pressed(Key::Num0) {
+                zoom_reset = true;
             }
             if i.modifiers.ctrl && i.key_pressed(Key::W) {
                 close_tab = true;
@@ -1708,7 +1960,26 @@ if ($h -ne [IntPtr]::Zero) {{
             }
         }
         if screenshot {
-            self.take_screenshot(ctx);
+            self.show_screenshot_popover = !self.show_screenshot_popover;
+        }
+        if reopen_closed {
+            self.reopen_closed_tab(ctx);
+        }
+        if toggle_find {
+            self.show_find_bar = !self.show_find_bar;
+            if self.show_find_bar {
+                if let Some(hwnd) = self.main_hwnd {
+                    reclaim_keyboard_focus(hwnd);
+                }
+            }
+        }
+        if open_tasks {
+            self.open_new_tab("aether://tasks".to_string(), false, ctx);
+        }
+        if zoom_reset {
+            self.adjust_active_zoom(0, true, ctx);
+        } else if zoom_delta != 0 {
+            self.adjust_active_zoom(zoom_delta, false, ctx);
         }
         if open_dl {
             self.open_new_tab("aether://downloads".to_string(), false, ctx);
@@ -2029,15 +2300,19 @@ if ($h -ne [IntPtr]::Zero) {{
                             ui.horizontal_centered(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
 
-                                // Subtle security lock / site permissions trigger
-                                let lock_char = if active_url.starts_with("aether://") {
-                                    "◆"
+                                // Subtle security lock / live blocked-ad shield trigger
+                                let active_blocked = self.tabs[self.active_tab].blocked_count;
+                                let lock_str = if active_url.starts_with("aether://") {
+                                    "◆".to_string()
+                                } else if active_blocked > 0 {
+                                    format!("🛡 {active_blocked}")
                                 } else {
-                                    "🔒"
+                                    "🔒".to_string()
                                 };
+                                let lock_col = if active_blocked > 0 { p.success } else { p.text_muted };
                                 let lock_resp = ui.add(
                                     egui::Label::new(
-                                        RichText::new(lock_char).size(11.5).color(p.text_muted),
+                                        RichText::new(lock_str).size(11.5).color(lock_col),
                                     )
                                     .sense(Sense::click()),
                                 );
@@ -2045,7 +2320,9 @@ if ($h -ne [IntPtr]::Zero) {{
                                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                                 }
                                 if lock_resp
-                                    .on_hover_text("Site Permissions & Shield")
+                                    .on_hover_text(format!(
+                                        "Site Shield ({active_blocked} blocked) & Permissions"
+                                    ))
                                     .clicked()
                                     && !active_url.starts_with("aether://")
                                 {
@@ -2190,6 +2467,42 @@ if ($h -ne [IntPtr]::Zero) {{
                                         } else {
                                             self.right_panel.open = true;
                                             self.right_panel.active_tab = RightPanelTab::Gemini;
+                                        }
+                                    }
+
+                                    // Per-site zoom badge (click to reset to 100%)
+                                    let site_zoom = self.active_site_zoom();
+                                    if site_zoom != 100 && !active_url.starts_with("aether://") {
+                                        if pill_chip(ui, &format!("{site_zoom}%"), p, false)
+                                            .on_hover_text("Click to reset zoom to 100% (Ctrl+0)")
+                                            .clicked()
+                                        {
+                                            self.adjust_active_zoom(0, true, ctx);
+                                        }
+                                    }
+
+                                    // Bitwarden Vault 1-click Autofill chip when a saved login matches this domain
+                                    if !active_url.starts_with("aether://") {
+                                        let dom = domain_from_url(&active_url);
+                                        let matched_cred = self.storage.as_ref().and_then(|s| {
+                                            s.list_vault_entries().ok()?.into_iter().find(|e| {
+                                                let es = e.site.to_ascii_lowercase();
+                                                !es.is_empty() && (dom.contains(&es) || es.contains(&dom))
+                                            })
+                                        });
+                                        if let Some(cred) = matched_cred {
+                                            if pill_chip(ui, "Fill", p, true)
+                                                .on_hover_text(format!("Autofill {} ({})", cred.site, cred.username))
+                                                .clicked()
+                                            {
+                                                let tid = self.tabs[self.active_tab].id;
+                                                self.webview_host.autofill_credentials(
+                                                    tid,
+                                                    &cred.username,
+                                                    &cred.password,
+                                                );
+                                                self.show_toast(format!("Autofilled {}", cred.username));
+                                            }
                                         }
                                     }
 
@@ -2365,8 +2678,15 @@ if ($h -ne [IntPtr]::Zero) {{
                                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                                 }
                                 if dl_resp.on_hover_text("Downloads (Ctrl+J)").clicked() {
-                                    self.open_new_tab("aether://downloads".to_string(), false, ctx);
+                                    self.show_downloads_popover = !self.show_downloads_popover;
+                                    if self.show_downloads_popover {
+                                        self.show_extensions_popover = false;
+                                        self.show_mcp_popover = false;
+                                        self.show_site_popover = false;
+                                        self.show_screenshot_popover = false;
+                                    }
                                 }
+                                self.downloads_btn_rect = dl_rect;
 
                                 let cfg_active = active_url == "aether://settings";
                                 let (cfg_rect, cfg_resp) =
@@ -2408,6 +2728,16 @@ if ($h -ne [IntPtr]::Zero) {{
 
                         if window_control_btn(ui, WinControlKind::Minimize, p).clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+
+                        // Built-in Auto-Updater notification pill (#20)
+                        if let Some(upd) = self.available_update.clone() {
+                            if pill_chip(ui, &format!("↑ v{}", upd.latest_version), p, true)
+                                .on_hover_text(format!("Update Aether v{} ready — Click to open release", upd.latest_version))
+                                .clicked()
+                            {
+                                self.open_new_tab(upd.release_url, false, ctx);
+                            }
                         }
 
                         let rem_w = ui.available_width().max(8.0);
@@ -2693,6 +3023,16 @@ if ($h -ne [IntPtr]::Zero) {{
 
                         if window_control_btn(ui, WinControlKind::Minimize, p).clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+
+                        // Built-in Auto-Updater notification pill (#20)
+                        if let Some(upd) = self.available_update.clone() {
+                            if pill_chip(ui, &format!("↑ v{}", upd.latest_version), p, true)
+                                .on_hover_text(format!("Update Aether v{} ready — Click to open release", upd.latest_version))
+                                .clicked()
+                            {
+                                self.open_new_tab(upd.release_url, false, ctx);
+                            }
                         }
                     });
                 });
@@ -3079,6 +3419,9 @@ if ($h -ne [IntPtr]::Zero) {{
         let p = self.palette();
         let mut select_idx = None;
         let mut close_idx = None;
+        let mut mute_idx = None;
+        let mut swap_tabs: Option<(usize, usize)> = None;
+        let mut hovered_tab_preview: Option<(usize, f32)> = None;
         let mut open_new_tab_clicked = false;
         let mut switch_ws: Option<String> = None;
 
@@ -3136,13 +3479,34 @@ if ($h -ne [IntPtr]::Zero) {{
                         Pos2::new(tile_left, row_alloc.min.y),
                         Vec2::new(tile_w, 34.0),
                     );
-                    let row_resp =
-                        ui.interact(tile_rect, ui.id().with(("tab_row", tab.id)), Sense::click());
+                    let row_resp = ui.interact(
+                        tile_rect,
+                        ui.id().with(("tab_row", tab.id)),
+                        Sense::click_and_drag(),
+                    );
+                    if row_resp.drag_started() {
+                        self.dragging_tab = Some(idx);
+                    }
+                    if let Some(drag_src) = self.dragging_tab {
+                        if drag_src != idx && row_resp.hovered() && ui.input(|i| i.pointer.primary_down()) {
+                            swap_tabs = Some((drag_src, idx));
+                        }
+                    }
 
                     let close_rect = Rect::from_center_size(
                         Pos2::new(tile_rect.max.x - 16.0, tile_rect.center().y),
                         Vec2::new(20.0, 20.0),
                     );
+                    let mute_rect = Rect::from_center_size(
+                        Pos2::new(tile_rect.max.x - 38.0, tile_rect.center().y),
+                        Vec2::new(20.0, 20.0),
+                    );
+                    let show_audio_btn = anim_t > 0.65 && (tab.audio_playing || tab.muted);
+                    let mute_hovered = show_audio_btn
+                        && row_resp
+                            .hover_pos()
+                            .map(|pt| mute_rect.contains(pt))
+                            .unwrap_or(false);
                     let close_hovered = anim_t > 0.65
                         && row_resp
                             .hover_pos()
@@ -3227,10 +3591,17 @@ if ($h -ne [IntPtr]::Zero) {{
                         );
                     }
 
-                    // Tab title fades in cleanly to the right of the locked favicon
+                    // Tab title + optional group tag fades in cleanly to the right of the locked favicon
                     if text_alpha > 0.01 {
-                        let prefix = if tab.is_hibernated() { "· " } else { "" };
-                        let title = truncate(&format!("{prefix}{}", tab.title), 19);
+                        let prefix = if tab.is_hibernated() {
+                            "· ".to_string()
+                        } else if let Some(grp) = &tab.group {
+                            format!("[{grp}] ")
+                        } else {
+                            String::new()
+                        };
+                        let max_chars = if show_audio_btn { 15 } else { 19 };
+                        let title = truncate(&format!("{prefix}{}", tab.title), max_chars);
                         let base_col = if active { p.text } else { p.text_muted };
                         let col = Color32::from_rgba_unmultiplied(
                             base_col.r(),
@@ -3244,6 +3615,21 @@ if ($h -ne [IntPtr]::Zero) {{
                             title,
                             FontId::proportional(12.5),
                             col,
+                        );
+                    }
+
+                    // Live Audio / 1-Click Mute badge (#4)
+                    if show_audio_btn {
+                        if mute_hovered {
+                            ui.painter().rect_filled(mute_rect, CornerRadius::same(5), p.border);
+                        }
+                        let audio_glyph = if tab.muted { "🔇" } else { "🔊" };
+                        ui.painter().text(
+                            mute_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            audio_glyph,
+                            FontId::proportional(11.5),
+                            if tab.muted { p.text_muted } else { p.success },
                         );
                     }
 
@@ -3271,10 +3657,15 @@ if ($h -ne [IntPtr]::Zero) {{
 
                     if row_resp.hovered() {
                         ctx.set_cursor_icon(CursorIcon::PointingHand);
+                        if anim_t > 0.85 && self.dragging_tab.is_none() {
+                            hovered_tab_preview = Some((idx, tile_rect.max.y));
+                        }
                     }
                     if row_resp.clicked() {
                         if close_hovered {
                             close_idx = Some(idx);
+                        } else if mute_hovered {
+                            mute_idx = Some(idx);
                         } else {
                             select_idx = Some(idx);
                         }
@@ -3354,6 +3745,75 @@ if ($h -ne [IntPtr]::Zero) {{
                 }
             });
 
+        if ui.input(|i| !i.pointer.primary_down()) {
+            self.dragging_tab = None;
+        }
+        if let Some((a, b)) = swap_tabs {
+            if a < self.tabs.len() && b < self.tabs.len() {
+                self.tabs.swap(a, b);
+                if self.active_tab == a {
+                    self.active_tab = b;
+                } else if self.active_tab == b {
+                    self.active_tab = a;
+                }
+                self.dragging_tab = Some(b);
+                self.persist_session();
+            }
+        }
+        if let Some(i) = mute_idx {
+            let toggled = self.tabs.get_mut(i).map(|tab| {
+                tab.muted = !tab.muted;
+                (tab.id, tab.muted)
+            });
+            if let Some((tid, muted)) = toggled {
+                self.webview_host.set_muted(tid, muted);
+                self.show_toast(if muted { "Tab muted" } else { "Tab unmuted" });
+            }
+        }
+        // Sidebar-clamped Tab Preview Hover Card (#10)
+        if let Some((h_idx, y_bottom)) = hovered_tab_preview {
+            if let Some(tab) = self.tabs.get(h_idx) {
+                let card_w = drawer_rect.width() - 18.0;
+                let card_h = 46.0;
+                let card_y = (y_bottom + 4.0).min(drawer_rect.max.y - 126.0 - card_h);
+                let card_rect = Rect::from_min_size(
+                    Pos2::new(drawer_rect.min.x + 9.0, card_y),
+                    Vec2::new(card_w, card_h),
+                );
+                ui.painter().rect_filled(card_rect, CornerRadius::same(8), p.sidebar_bg);
+                ui.painter().rect_stroke(
+                    card_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0_f32, p.border),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    Pos2::new(card_rect.min.x + 8.0, card_rect.min.y + 14.0),
+                    egui::Align2::LEFT_CENTER,
+                    truncate(&tab.title, 28),
+                    FontId::proportional(11.5),
+                    p.text,
+                );
+                let meta = format!(
+                    "{} • {}",
+                    truncate(&domain_from_url(&tab.url), 18),
+                    if tab.is_hibernated() {
+                        "Sleeping"
+                    } else if tab.use_webview2 {
+                        "WebView2"
+                    } else {
+                        "Rust"
+                    }
+                );
+                ui.painter().text(
+                    Pos2::new(card_rect.min.x + 8.0, card_rect.min.y + 32.0),
+                    egui::Align2::LEFT_CENTER,
+                    meta,
+                    FontId::proportional(10.0),
+                    p.text_muted,
+                );
+            }
+        }
         if open_new_tab_clicked {
             self.open_new_tab("aether://newtab".to_string(), false, ctx);
         }
@@ -3973,7 +4433,27 @@ if ($h -ne [IntPtr]::Zero) {{
                     .size(12.5)
                     .color(p.success),
                 );
-                ui.add_space(10.0);
+                ui.add_space(8.0);
+                let mut is_paused = self
+                    .settings
+                    .adblock_allowlist
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&domain));
+                if ui
+                    .checkbox(&mut is_paused, format!("Pause AdBlock on {domain}"))
+                    .changed()
+                {
+                    if is_paused {
+                        self.settings.adblock_allowlist.push(domain.clone());
+                    } else {
+                        self.settings
+                            .adblock_allowlist
+                            .retain(|d| !d.eq_ignore_ascii_case(&domain));
+                    }
+                    self.persist_settings(ctx);
+                    reload_needed = true;
+                }
+                ui.add_space(6.0);
                 if let Some(store) = &self.storage {
                     let mut perm = store.get_site_permissions(&domain);
                     let mut changed = false;
@@ -4079,8 +4559,35 @@ if ($h -ne [IntPtr]::Zero) {{
                             }
                         }
 
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("BUILT-IN EXTENSION STORE (1-CLICK)")
+                                .size(10.0)
+                                .strong()
+                                .color(p.accent),
+                        );
+                        ui.add_space(4.0);
+                        let mut install_catalog_id: Option<String> = None;
+                        for item in PluginHost::builtin_catalog() {
+                            let installed = self.plugin_host.plugins.iter().any(|x| x.id == item.id);
+                            if !installed {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&item.name).size(11.5).color(p.text));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if pill_chip(ui, "+ Install", p, false).clicked() {
+                                            install_catalog_id = Some(item.id.clone());
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                        if let Some(cid) = install_catalog_id {
+                            if self.plugin_host.install_from_catalog(&cid).is_ok() {
+                                self.show_toast("Installed extension!");
+                            }
+                        }
                         ui.add_space(6.0);
                         if pill_chip(ui, "Manage Extensions & User Scripts →", p, true).clicked() {
                             open_manager = true;
@@ -4205,6 +4712,238 @@ if ($h -ne [IntPtr]::Zero) {{
         }
         if close_pop || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.show_mcp_popover = false;
+        }
+    }
+
+    fn render_find_bar(&mut self, ctx: &egui::Context) {
+        if !self.show_find_bar {
+            return;
+        }
+        let p = self.palette();
+        let mut close_find = false;
+        let mut trigger_find: Option<bool> = None;
+
+        egui::TopBottomPanel::top("aether_find_bar")
+            .exact_height(36.0)
+            .frame(
+                Frame::new()
+                    .fill(p.sidebar_bg)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .inner_margin(Margin::symmetric(14, 4)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(RichText::new("Find:").size(12.0).strong().color(p.text_muted));
+                    let resp = ui.add(
+                        TextEdit::singleline(&mut self.find_query)
+                            .desired_width(240.0)
+                            .hint_text("Search on this page…"),
+                    );
+                    if resp.changed() {
+                        trigger_find = Some(false);
+                    }
+                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let back = ui.input(|i| i.modifiers.shift);
+                        trigger_find = Some(back);
+                    }
+                    if !self.find_query.is_empty() {
+                        ui.label(
+                            RichText::new(format!("{} matches", self.find_count))
+                                .size(11.5)
+                                .color(p.text_muted),
+                        );
+                    }
+                    if pill_chip(ui, "↑ Prev", p, false).clicked() {
+                        trigger_find = Some(true);
+                    }
+                    if pill_chip(ui, "↓ Next", p, false).clicked() {
+                        trigger_find = Some(false);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, "×", 13.0, p, false, "Close Find Bar (Esc)").clicked() {
+                            close_find = true;
+                        }
+                    });
+                });
+            });
+
+        if let Some(backwards) = trigger_find {
+            let tid = self.tabs[self.active_tab].id;
+            let q = self.find_query.clone();
+            self.webview_host.find_in_page(tid, &q, backwards);
+        }
+        if close_find || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.show_find_bar = false;
+        }
+    }
+
+    fn render_downloads_popover(&mut self, ctx: &egui::Context) {
+        if !self.show_downloads_popover {
+            return;
+        }
+        let p = self.palette();
+        let screen = ctx.screen_rect();
+        let anchor_x = if self.downloads_btn_rect != Rect::NOTHING {
+            (self.downloads_btn_rect.max.x - 310.0).clamp(16.0, screen.width() - 326.0)
+        } else {
+            (screen.width() - 330.0).max(16.0)
+        };
+        let mut close_pop = false;
+        let mut open_all = false;
+
+        egui::Area::new(egui::Id::new("aether_downloads_popover"))
+            .fixed_pos(Pos2::new(anchor_x, 48.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(304.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Recent Downloads").strong().size(13.5).color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(egui::Label::new(RichText::new("×").size(14.0).color(p.text_muted)).sense(Sense::click()))
+                                    .clicked()
+                                {
+                                    close_pop = true;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+
+                        let dls = self
+                            .storage
+                            .as_ref()
+                            .and_then(|s| s.list_downloads().ok())
+                            .unwrap_or_default();
+                        if dls.is_empty() {
+                            ui.label(RichText::new("No downloads yet.").size(12.0).color(p.text_muted));
+                        } else {
+                            for dl in dls.iter().take(5) {
+                                Frame::new()
+                                    .fill(p.sidebar_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(truncate(&dl.filename, 32)).strong().size(12.0).color(p.text));
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} • {} KB",
+                                                    dl.status,
+                                                    (dl.bytes_received / 1024).max(1)
+                                                ))
+                                                .size(10.5)
+                                                .color(p.text_muted),
+                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if pill_chip(ui, "Folder", p, false).clicked() {
+                                                    let _ = std::process::Command::new("explorer")
+                                                        .arg(format!("/select,{}", dl.save_path))
+                                                        .spawn();
+                                                }
+                                                if pill_chip(ui, "Open", p, false).clicked() {
+                                                    let _ = std::process::Command::new("cmd")
+                                                        .args(["/C", "start", "", &dl.save_path])
+                                                        .spawn();
+                                                }
+                                            });
+                                        });
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        if pill_chip(ui, "Open Download Manager →", p, true).clicked() {
+                            open_all = true;
+                            close_pop = true;
+                        }
+                    });
+            });
+
+        if open_all {
+            self.open_new_tab("aether://downloads".to_string(), false, ctx);
+        }
+        if close_pop || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.show_downloads_popover = false;
+        }
+    }
+
+    fn render_screenshot_popover(&mut self, ctx: &egui::Context) {
+        if !self.show_screenshot_popover {
+            return;
+        }
+        let p = self.palette();
+        let screen = ctx.screen_rect();
+        let mut close_pop = false;
+        let mut save_png = false;
+        let mut copy_clip = false;
+        let mut open_folder = false;
+
+        egui::Area::new(egui::Id::new("aether_screenshot_popover"))
+            .fixed_pos(Pos2::new((screen.width() * 0.5 - 140.0).max(20.0), 54.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(280.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Capture Screenshot").strong().size(13.5).color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(egui::Label::new(RichText::new("×").size(14.0).color(p.text_muted)).sense(Sense::click()))
+                                    .clicked()
+                                {
+                                    close_pop = true;
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+                        if pill_chip(ui, "Save Window PNG (Pictures\\Aether)", p, true).clicked() {
+                            save_png = true;
+                            close_pop = true;
+                        }
+                        ui.add_space(5.0);
+                        if pill_chip(ui, "Copy Window to Clipboard", p, false).clicked() {
+                            copy_clip = true;
+                            close_pop = true;
+                        }
+                        ui.add_space(5.0);
+                        if pill_chip(ui, "Open Screenshots Folder", p, false).clicked() {
+                            open_folder = true;
+                            close_pop = true;
+                        }
+                    });
+            });
+
+        if close_pop || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.show_screenshot_popover = false;
+        }
+        if save_png {
+            self.take_screenshot(ctx);
+        }
+        if copy_clip {
+            self.take_screenshot_to_clipboard(ctx);
+        }
+        if open_folder {
+            let pics = directories::UserDirs::new()
+                .and_then(|u| u.picture_dir().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Aether");
+            let _ = std::fs::create_dir_all(&pics);
+            let _ = std::process::Command::new("explorer").arg(pics).spawn();
         }
     }
 
@@ -4508,8 +5247,14 @@ if ($h -ne [IntPtr]::Zero) {{
                     .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
                         ui.set_width(menu_w);
+                        let is_muted = self.tabs[idx].muted;
+                        let has_group = self.tabs[idx].group.is_some();
                         let items = [
                             (if is_pinned { "Unpin Tab" } else { "Pin Tab" }, "pin"),
+                            ("Duplicate Tab", "duplicate"),
+                            (if is_muted { "Unmute Tab" } else { "Mute Tab" }, "mute"),
+                            ("Picture-in-Picture", "pip"),
+                            (if has_group { "Remove Group" } else { "Group: Research" }, "group"),
                             ("Split-Screen", "split"),
                             ("Hibernate Tab", "hibernate"),
                             ("Close Tab", "close"),
@@ -4560,6 +5305,29 @@ if ($h -ne [IntPtr]::Zero) {{
             match act {
                 "pin" => {
                     self.tabs[idx].pinned = !self.tabs[idx].pinned;
+                    self.persist_session();
+                }
+                "duplicate" => {
+                    let url = self.tabs[idx].url.clone();
+                    let priv_mode = self.tabs[idx].is_private;
+                    self.open_new_tab(url, priv_mode, ctx);
+                }
+                "mute" => {
+                    let muted = !self.tabs[idx].muted;
+                    self.tabs[idx].muted = muted;
+                    self.webview_host.set_muted(self.tabs[idx].id, muted);
+                    self.show_toast(if muted { "Tab muted" } else { "Tab unmuted" });
+                }
+                "pip" => {
+                    self.webview_host.toggle_pip(self.tabs[idx].id);
+                    self.show_toast("Toggled Picture-in-Picture");
+                }
+                "group" => {
+                    if self.tabs[idx].group.is_some() {
+                        self.tabs[idx].group = None;
+                    } else {
+                        self.tabs[idx].group = Some("Research".to_string());
+                    }
                     self.persist_session();
                 }
                 "split" => {
@@ -4997,6 +5765,95 @@ if ($h -ne [IntPtr]::Zero) {{
                     });
                 });
             }
+            "aether://tasks" => {
+                ScrollArea::vertical().show(ui, |ui| {
+                    Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
+                        ui.set_max_width(780.0);
+                        let ram_mb = get_process_memory_mb();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Aether Task Manager").size(22.0).strong().color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if pill_chip(ui, "Free RAM Now", p, true).clicked() {
+                                    self.hibernate_inactive_tabs();
+                                }
+                            });
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "Aether Shell RAM: {:.1} MB  •  Open Tabs: {}  •  Live WebView2 Instances: {} (max 2)  •  Total Ads Blocked: {}",
+                                ram_mb,
+                                self.tabs.len(),
+                                self.webview_host.live_count(),
+                                self.total_blocked
+                            ))
+                            .size(12.5)
+                            .color(p.text_muted),
+                        );
+                        ui.add_space(14.0);
+                        ui.separator();
+                        ui.add_space(12.0);
+
+                        let mut hib_idx: Option<usize> = None;
+                        let mut kill_idx: Option<usize> = None;
+                        for (i, tab) in self.tabs.iter().enumerate() {
+                            let is_live_wv = self.webview_host.has_live_view(tab.id);
+                            let status = if tab.is_hibernated() {
+                                "Hibernated (0 MB)"
+                            } else if is_live_wv {
+                                "WebView2 Active"
+                            } else if tab.use_webview2 {
+                                "WebView2 Suspended"
+                            } else {
+                                "Pure-Rust Engine"
+                            };
+                            Frame::new()
+                                .fill(p.surface)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(14, 10))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(truncate(&tab.title, 44)).strong().size(13.0).color(p.text));
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}  •  {}  •  {} blocked{}",
+                                                    truncate(&domain_from_url(&tab.url), 26),
+                                                    status,
+                                                    tab.blocked_count,
+                                                    if tab.audio_playing { "  •  🔊 Audio" } else { "" }
+                                                ))
+                                                .size(11.5)
+                                                .color(p.text_muted),
+                                            );
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if pill_chip(ui, "Close", p, false).clicked() {
+                                                kill_idx = Some(i);
+                                            }
+                                            if !tab.is_hibernated() && i != self.active_tab {
+                                                if pill_chip(ui, "Hibernate", p, false).clicked() {
+                                                    hib_idx = Some(i);
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(6.0);
+                        }
+                        if let Some(i) = hib_idx {
+                            let tid = self.tabs[i].id;
+                            self.tabs[i].hibernate();
+                            self.webview_host.close_tab(tid);
+                            trim_windows_working_set();
+                            self.show_toast("Tab hibernated");
+                        }
+                        if let Some(i) = kill_idx {
+                            self.close_tab(i);
+                        }
+                    });
+                });
+            }
             "aether://settings" => {
                 self.render_settings_page(ui, ctx, &mut nav);
             }
@@ -5313,6 +6170,26 @@ if ($h -ne [IntPtr]::Zero) {{
                                 changed |= ui.checkbox(&mut self.settings.send_do_not_track, "Send 'Do Not Track' (DNT) header with browsing traffic").changed();
                                 ui.add_space(6.0);
                                 changed |= ui.checkbox(&mut self.settings.https_only_mode, "HTTPS-Only Mode (always upgrade connections to HTTPS when available)").changed();
+                                ui.add_space(6.0);
+                                changed |= ui.checkbox(&mut self.settings.auto_reject_cookies, "Auto-reject annoying GDPR cookie consent banners").changed();
+                                ui.add_space(6.0);
+                                changed |= ui.checkbox(&mut self.settings.strip_tracking_params, "Strip tracking URL parameters (utm_*, fbclid, gclid, si, ref)").changed();
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Add Custom Block Domain:").size(12.0).color(p.text_muted));
+                                    ui.add(
+                                        TextEdit::singleline(&mut self.custom_adblock_rule_input)
+                                            .desired_width(200.0)
+                                            .hint_text("ads.example.com"),
+                                    );
+                                    if pill_chip(ui, "+ Block", p, false).clicked() && !self.custom_adblock_rule_input.trim().is_empty() {
+                                        let rule = std::mem::take(&mut self.custom_adblock_rule_input).trim().to_ascii_lowercase();
+                                        if !self.settings.adblock_custom_rules.contains(&rule) {
+                                            self.settings.adblock_custom_rules.push(rule);
+                                            changed = true;
+                                        }
+                                    }
+                                });
                             });
 
                             section_card(ui, "ENCRYPTED DNS (DNS-OVER-HTTPS)", "Prevent ISP snooping on domain lookups.", &mut |ui| {
@@ -5382,32 +6259,71 @@ if ($h -ne [IntPtr]::Zero) {{
                             ui.label(RichText::new("Configure built-in Gemini AI and connect Claude Code, Codex CLI, Cursor, Windsurf, or Antigravity.").size(12.5).color(p.text_muted));
                             ui.add_space(16.0);
 
-                            section_card(ui, "BUILT-IN GEMINI AI SIDEBAR", "Summarize or ask questions about any open webpage using your Gemini API key.", &mut |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Gemini API Key:").strong());
-                                    changed |= ui.add(
-                                        TextEdit::singleline(&mut self.settings.gemini_api_key)
-                                            .password(true)
-                                            .desired_width(340.0)
-                                            .hint_text("Paste key from Google AI Studio (or set GEMINI_API_KEY)"),
-                                    ).changed();
-                                });
-                                ui.add_space(8.0);
+                            section_card(ui, "BUILT-IN MULTI-AI ASSISTANT", "Choose Gemini, Claude, ChatGPT, Kimi, or any Custom OpenAI-compatible model (Ollama, OpenRouter, DeepSeek).", &mut |ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new("Model:").strong());
-                                    for m in ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"] {
-                                        let sel = self.settings.gemini_model == m;
-                                        if pill_chip(ui, m, p, sel).clicked() && !sel {
-                                            self.settings.gemini_model = m.to_string();
+                                    ui.label(RichText::new("Active AI Provider:").strong());
+                                    for &prov in AiProvider::all() {
+                                        let sel = self.settings.ai_provider == prov;
+                                        if pill_chip(ui, prov.name(), p, sel).clicked() && !sel {
+                                            self.settings.ai_provider = prov;
                                             changed = true;
                                         }
                                     }
                                 });
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Custom Model ID:").size(12.0).color(p.text_muted));
-                                    changed |= ui.add(TextEdit::singleline(&mut self.settings.gemini_model).desired_width(220.0)).changed();
-                                });
+                                ui.add_space(10.0);
+                                let prov = self.settings.ai_provider;
+                                if prov == AiProvider::Gemini {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Gemini API Key:").strong());
+                                        changed |= ui.add(
+                                            TextEdit::singleline(&mut self.settings.gemini_api_key)
+                                                .password(true)
+                                                .desired_width(340.0)
+                                                .hint_text("Paste key from Google AI Studio (or set GEMINI_API_KEY)"),
+                                        ).changed();
+                                    });
+                                    ui.add_space(8.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(RichText::new("Model:").strong());
+                                        for m in ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"] {
+                                            let sel = self.settings.gemini_model == m;
+                                            if pill_chip(ui, m, p, sel).clicked() && !sel {
+                                                self.settings.gemini_model = m.to_string();
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(format!("{} API Key:", prov.name())).strong());
+                                        changed |= ui.add(
+                                            TextEdit::singleline(&mut self.settings.ai_api_key)
+                                                .password(true)
+                                                .desired_width(340.0)
+                                                .hint_text(format!("Paste key or set {}", prov.env_var_name())),
+                                        ).changed();
+                                    });
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new("Model ID:").strong());
+                                        changed |= ui.add(
+                                            TextEdit::singleline(&mut self.settings.ai_model)
+                                                .desired_width(260.0)
+                                                .hint_text(prov.default_model()),
+                                        ).changed();
+                                    });
+                                    if prov == AiProvider::CustomOpenAi {
+                                        ui.add_space(8.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("Endpoint URL:").strong());
+                                            changed |= ui.add(
+                                                TextEdit::singleline(&mut self.settings.ai_base_url)
+                                                    .desired_width(360.0)
+                                                    .hint_text(prov.default_base_url()),
+                                            ).changed();
+                                        });
+                                    }
+                                }
                             });
 
                             section_card(ui, "UNIVERSAL MCP SERVER (HTTP + STDIO)", "Allow any MCP-compatible AI agent to inspect tabs, read pages, and control Aether.", &mut |ui| {
@@ -5543,6 +6459,10 @@ if ($h -ne [IntPtr]::Zero) {{
                                     ("Ctrl + L", "Focus address bar & select URL"),
                                     ("Ctrl + K", "Open Command Palette"),
                                     ("Ctrl + T / Ctrl + W", "Open new tab / Close active tab"),
+                                    ("Ctrl + Shift + T", "Reopen last closed tab"),
+                                    ("Ctrl + F", "Find in page with match counter"),
+                                    ("Ctrl + / - / 0", "Zoom in / Zoom out / Reset zoom (per-site)"),
+                                    ("Shift + Esc", "Open Aether Task Manager (RAM & Tabs)"),
                                     ("Ctrl + Shift + N", "Open Private (Incognito) tab"),
                                     ("Ctrl + \\", "Toggle Split-Screen side-by-side view"),
                                     ("F12 / Ctrl + Shift + I", "Toggle DevTools (DOM, Console, Network, JSON)"),
@@ -5586,10 +6506,15 @@ if ($h -ne [IntPtr]::Zero) {{
                                         );
                                     });
                                 });
-                                ui.add_space(12.0);
+                                ui.add_space(10.0);
+                                changed |= ui.checkbox(&mut self.settings.auto_check_updates, "Automatically check GitHub Releases for updates on startup").changed();
+                                ui.add_space(10.0);
                                 ui.horizontal_wrapped(|ui| {
                                     if pill_chip(ui, "Check GitHub Releases", p, true).clicked() {
                                         *nav = Some("https://github.com/FaridBairamli/aether-browser/releases".to_string());
+                                    }
+                                    if pill_chip(ui, "Open Task Manager (Shift+Esc)", p, false).clicked() {
+                                        *nav = Some("aether://tasks".to_string());
                                     }
                                     if pill_chip(ui, "Reset All Settings to Defaults", p, false).clicked() {
                                         reset_defaults_now = true;
@@ -5665,37 +6590,96 @@ impl eframe::App for AetherApp {
         self.handle_shortcuts(ctx);
         self.handle_frameless_resize(ctx);
         self.render_stealth_top_bar(ctx);
+        self.render_find_bar(ctx);
         self.render_left_sidebar(ctx);
 
-        // Right Productivity Drawer (Gemini AI, Notes, Bitwarden Vault)
+        // Right Productivity Drawer (Multi-AI, Notes, Bitwarden Vault)
         let p = self.palette();
-        let has_key = self.has_gemini_key();
+        let active_prov = self.settings.ai_provider;
+        let has_key = match active_prov {
+            AiProvider::Gemini => self.has_gemini_key(),
+            AiProvider::CustomOpenAi => true,
+            _ => !self.settings.ai_api_key.trim().is_empty()
+                || std::env::var(active_prov.env_var_name()).is_ok(),
+        };
         if let Some(action) = render_right_drawer(
             ctx,
             p,
             &mut self.right_panel,
             self.storage.as_ref(),
+            active_prov,
             has_key,
         ) {
             match action {
-                RightPanelAction::AskGemini(prompt) => {
+                RightPanelAction::SwitchAiProvider(prov) => {
+                    self.settings.ai_provider = prov;
+                    self.persist_settings(ctx);
+                    self.show_toast(format!("Switched AI to {}", prov.name()));
+                }
+                RightPanelAction::AskAi { prompt, all_tabs } => {
                     self.right_panel.ai_messages.push(AiMessage {
                         role: "You".into(),
                         text: prompt.clone(),
                     });
                     self.right_panel.ai_loading = true;
-                    let key = self.settings.gemini_api_key.clone();
-                    let model = self.settings.gemini_model.clone();
-                    let tab = &self.tabs[self.active_tab];
-                    let url = tab.url.clone();
-                    let title = tab.title.clone();
-                    let text = tab.extracted_text();
+                    let prov_kind = match self.settings.ai_provider {
+                        AiProvider::Gemini => AiProviderKind::Gemini,
+                        AiProvider::Claude => AiProviderKind::Claude,
+                        AiProvider::OpenAi => AiProviderKind::OpenAi,
+                        AiProvider::Kimi => AiProviderKind::Kimi,
+                        AiProvider::CustomOpenAi => AiProviderKind::CustomOpenAi,
+                    };
+                    let key = if self.settings.ai_provider == AiProvider::Gemini {
+                        self.settings.gemini_api_key.clone()
+                    } else {
+                        self.settings.ai_api_key.clone()
+                    };
+                    let model = if self.settings.ai_provider == AiProvider::Gemini {
+                        self.settings.gemini_model.clone()
+                    } else {
+                        self.settings.ai_model.clone()
+                    };
+                    let base_url = self.settings.ai_base_url.clone();
+                    let context_block = if all_tabs {
+                        let mut buf = String::from("Open Workspace Tabs:\n");
+                        for (i, t) in self
+                            .tabs
+                            .iter()
+                            .filter(|t| t.workspace_id == self.active_workspace_id)
+                            .enumerate()
+                        {
+                            let snippet: String = t.extracted_text().chars().take(1800).collect();
+                            buf.push_str(&format!(
+                                "\n--- Tab {}: {} ({}) ---\n{}\n",
+                                i + 1,
+                                t.title,
+                                t.url,
+                                snippet
+                            ));
+                        }
+                        buf
+                    } else {
+                        let tab = &self.tabs[self.active_tab];
+                        format!(
+                            "Active Page Title: {}\nActive Page URL: {}\n\n{}",
+                            tab.title,
+                            tab.url,
+                            tab.extracted_text()
+                        )
+                    };
                     let tx = self.tx.clone();
                     let egui_ctx = ctx.clone();
 
                     std::thread::spawn(move || {
-                        let res = ask_gemini(&key, &model, &url, &title, &text, &prompt)
-                            .map_err(|e| e.to_string());
+                        let res = ask_ai(
+                            prov_kind,
+                            &key,
+                            &model,
+                            &base_url,
+                            &context_block,
+                            &prompt,
+                        )
+                        .map_err(|e| e.to_string());
                         let _ = tx.send(WorkerEvent::GeminiReply(res));
                         egui_ctx.request_repaint();
                     });
@@ -5736,6 +6720,8 @@ impl eframe::App for AetherApp {
         self.render_site_popover(ctx);
         self.render_extensions_popover(ctx);
         self.render_mcp_popover(ctx);
+        self.render_downloads_popover(ctx);
+        self.render_screenshot_popover(ctx);
         self.render_command_palette(ctx);
         self.render_toast(ctx);
 
@@ -5744,7 +6730,10 @@ impl eframe::App for AetherApp {
             || self.show_site_popover
             || self.show_extensions_popover
             || self.show_mcp_popover
+            || self.show_downloads_popover
+            || self.show_screenshot_popover
             || self.show_suggestions;
+        let active_zoom = self.active_site_zoom();
         let active_tab = &self.tabs[self.active_tab];
         if active_tab.use_webview2
             && !active_tab.reader_mode
@@ -5757,6 +6746,7 @@ impl eframe::App for AetherApp {
                 active_tab.id,
                 &active_tab.url,
                 self.active_viewport_rect,
+                active_zoom,
                 frame,
             ) {
                 let msg = err;

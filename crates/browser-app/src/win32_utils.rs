@@ -35,6 +35,21 @@ mod win32 {
         pub dw_flags: u32,
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct PROCESS_MEMORY_COUNTERS {
+        pub cb: u32,
+        pub page_fault_count: u32,
+        pub peak_working_set_size: usize,
+        pub working_set_size: usize,
+        pub quota_peak_paged_pool_usage: usize,
+        pub quota_paged_pool_usage: usize,
+        pub quota_peak_non_paged_pool_usage: usize,
+        pub quota_non_paged_pool_usage: usize,
+        pub pagefile_usage: usize,
+        pub peak_pagefile_usage: usize,
+    }
+
     pub const WM_NCLBUTTONDOWN: u32 = 0x00A1;
     pub const HTCAPTION: usize = 2;
     pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
@@ -77,6 +92,11 @@ mod win32 {
             h_process: *mut c_void,
             dw_minimum_working_set_size: usize,
             dw_maximum_working_set_size: usize,
+        ) -> i32;
+        pub fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            ppsmem_counters: *mut PROCESS_MEMORY_COUNTERS,
+            cb: u32,
         ) -> i32;
     }
 
@@ -223,3 +243,21 @@ pub fn trim_windows_working_set() {
 
 #[cfg(not(target_os = "windows"))]
 pub fn trim_windows_working_set() {}
+
+#[cfg(target_os = "windows")]
+pub fn get_process_memory_mb() -> f64 {
+    unsafe {
+        let mut counters = win32::PROCESS_MEMORY_COUNTERS::default();
+        counters.cb = std::mem::size_of::<win32::PROCESS_MEMORY_COUNTERS>() as u32;
+        if win32::K32GetProcessMemoryInfo(win32::GetCurrentProcess(), &mut counters, counters.cb) != 0
+        {
+            return counters.working_set_size as f64 / (1024.0 * 1024.0);
+        }
+    }
+    0.0
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_process_memory_mb() -> f64 {
+    0.0
+}

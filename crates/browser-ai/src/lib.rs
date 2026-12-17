@@ -10,12 +10,240 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AiError {
-    #[error("Missing Gemini API key. Add it in Aether Settings or set GEMINI_API_KEY.")]
-    MissingApiKey,
+    #[error("Missing API key for {0}. Add it in Aether Settings → AI & MCP (or set {1}).")]
+    MissingApiKey(String, String),
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
-    #[error("Gemini API error: {0}")]
+    #[error("AI API error: {0}")]
     Api(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiProviderKind {
+    Gemini,
+    Claude,
+    OpenAi,
+    Kimi,
+    CustomOpenAi,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateInfo {
+    pub latest_version: String,
+    pub release_url: String,
+    pub download_url: String,
+}
+
+/// Checks GitHub Releases for a newer version of Aether Browser.
+pub fn check_github_update(current_version: &str) -> Option<UpdateInfo> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(8))
+        .connect_timeout(Duration::from_secs(5))
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .user_agent(format!("AetherBrowser/{current_version}"))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("https://api.github.com/repos/FaridBairamli/aether-browser/releases/latest")
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: Value = resp.json().ok()?;
+    let tag = val["tag_name"].as_str()?.trim();
+    let latest = tag.trim_start_matches('v');
+    if !is_newer_semver(latest, current_version.trim_start_matches('v')) {
+        return None;
+    }
+    let release_url = val["html_url"]
+        .as_str()
+        .unwrap_or("https://github.com/FaridBairamli/aether-browser/releases/latest")
+        .to_string();
+    let download_url = val["assets"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|a| a["browser_download_url"].as_str())
+        .unwrap_or(&release_url)
+        .to_string();
+    Some(UpdateInfo {
+        latest_version: latest.to_string(),
+        release_url,
+        download_url,
+    })
+}
+
+fn is_newer_semver(candidate: &str, current: &str) -> bool {
+    let parse = |s: &str| -> (u32, u32, u32) {
+        let mut it = s.split('.').filter_map(|p| p.parse::<u32>().ok());
+        (
+            it.next().unwrap_or(0),
+            it.next().unwrap_or(0),
+            it.next().unwrap_or(0),
+        )
+    };
+    parse(candidate) > parse(current)
+}
+
+/// Universal Multi-AI client (IPv4-bound) supporting Gemini, Claude, ChatGPT (OpenAI),
+/// Kimi (Moonshot), and any Custom OpenAI-compatible endpoint (Ollama, OpenRouter, DeepSeek, Groq).
+pub fn ask_ai(
+    provider: AiProviderKind,
+    configured_key: &str,
+    configured_model: &str,
+    configured_base_url: &str,
+    context_block: &str,
+    prompt: &str,
+) -> Result<String, AiError> {
+    let (prov_name, env_var, default_model, default_url) = match provider {
+        AiProviderKind::Gemini => (
+            "Gemini",
+            "GEMINI_API_KEY",
+            "gemini-2.5-flash",
+            "https://generativelanguage.googleapis.com",
+        ),
+        AiProviderKind::Claude => (
+            "Claude",
+            "ANTHROPIC_API_KEY",
+            "claude-3-7-sonnet-latest",
+            "https://api.anthropic.com/v1/messages",
+        ),
+        AiProviderKind::OpenAi => (
+            "ChatGPT",
+            "OPENAI_API_KEY",
+            "gpt-4o-mini",
+            "https://api.openai.com/v1/chat/completions",
+        ),
+        AiProviderKind::Kimi => (
+            "Kimi",
+            "MOONSHOT_API_KEY",
+            "moonshot-v1-8k",
+            "https://api.moonshot.cn/v1/chat/completions",
+        ),
+        AiProviderKind::CustomOpenAi => (
+            "Custom AI",
+            "CUSTOM_AI_API_KEY",
+            "gpt-4o-mini",
+            "http://127.0.0.1:11434/v1/chat/completions",
+        ),
+    };
+
+    let api_key = if !configured_key.trim().is_empty() {
+        configured_key.trim().to_string()
+    } else {
+        std::env::var(env_var).unwrap_or_default()
+    };
+    if api_key.is_empty() && provider != AiProviderKind::CustomOpenAi {
+        return Err(AiError::MissingApiKey(
+            prov_name.to_string(),
+            env_var.to_string(),
+        ));
+    }
+
+    let model_name = if configured_model.trim().is_empty() {
+        default_model
+    } else {
+        configured_model.trim()
+    };
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(45))
+        .connect_timeout(Duration::from_secs(10))
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .build()?;
+
+    let context_snippet: String = context_block.chars().take(16_000).collect();
+    let full_prompt = format!(
+        "You are {prov_name} built into Aether Browser.\n\nBrowser Context:\n{context_snippet}\n\nUser Request:\n{prompt}"
+    );
+
+    match provider {
+        AiProviderKind::Gemini => {
+            let endpoint = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+            );
+            let body = json!({
+                "contents": [{ "parts": [{ "text": full_prompt }] }]
+            });
+            let resp = client.post(&endpoint).json(&body).send()?;
+            let status = resp.status();
+            let val: Value = resp.json()?;
+            if !status.is_success() {
+                let msg = val["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Unknown Gemini API error")
+                    .to_string();
+                return Err(AiError::Api(msg));
+            }
+            Ok(val["candidates"][0]["content"]["parts"][0]["text"]
+                .as_str()
+                .unwrap_or("(No response text returned)")
+                .to_string())
+        }
+        AiProviderKind::Claude => {
+            let endpoint = if configured_base_url.trim().is_empty() {
+                default_url
+            } else {
+                configured_base_url.trim()
+            };
+            let body = json!({
+                "model": model_name,
+                "max_tokens": 2048,
+                "messages": [{ "role": "user", "content": full_prompt }]
+            });
+            let resp = client
+                .post(endpoint)
+                .header("x-api-key", &api_key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&body)
+                .send()?;
+            let status = resp.status();
+            let val: Value = resp.json()?;
+            if !status.is_success() {
+                let msg = val["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Unknown Claude API error")
+                    .to_string();
+                return Err(AiError::Api(msg));
+            }
+            Ok(val["content"][0]["text"]
+                .as_str()
+                .unwrap_or("(No response text returned)")
+                .to_string())
+        }
+        AiProviderKind::OpenAi | AiProviderKind::Kimi | AiProviderKind::CustomOpenAi => {
+            let endpoint = if configured_base_url.trim().is_empty() {
+                default_url
+            } else {
+                configured_base_url.trim()
+            };
+            let body = json!({
+                "model": model_name,
+                "messages": [
+                    { "role": "system", "content": format!("You are {prov_name} built into Aether Browser. Be concise and helpful.") },
+                    { "role": "user", "content": full_prompt }
+                ]
+            });
+            let mut req = client.post(endpoint).json(&body);
+            if !api_key.is_empty() {
+                req = req.header("Authorization", format!("Bearer {api_key}"));
+            }
+            let resp = req.send()?;
+            let status = resp.status();
+            let val: Value = resp.json()?;
+            if !status.is_success() {
+                let msg = val["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Unknown API error")
+                    .to_string();
+                return Err(AiError::Api(msg));
+            }
+            Ok(val["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("(No response text returned)")
+                .to_string())
+        }
+    }
 }
 
 /// Calls the Gemini REST API (IPv4-bound) to summarize or answer questions about the active page.
@@ -27,59 +255,8 @@ pub fn ask_gemini(
     page_text: &str,
     prompt: &str,
 ) -> Result<String, AiError> {
-    let api_key = if !configured_key.trim().is_empty() {
-        configured_key.trim().to_string()
-    } else {
-        std::env::var("GEMINI_API_KEY").unwrap_or_default()
-    };
-    if api_key.is_empty() {
-        return Err(AiError::MissingApiKey);
-    }
-
-    let model_name = if model.trim().is_empty() {
-        "gemini-2.5-flash"
-    } else {
-        model.trim()
-    };
-
-    let client = Client::builder()
-        .timeout(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(10))
-        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .build()?;
-
-    let context_snippet: String = page_text.chars().take(12_000).collect();
-    let full_prompt = format!(
-        "You are Gemini built into Aether Browser.\nActive Page Title: {page_title}\nActive Page URL: {page_url}\n\nPage Content:\n{context_snippet}\n\nUser Request:\n{prompt}"
-    );
-
-    let endpoint = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-    );
-
-    let body = json!({
-        "contents": [{
-            "parts": [{ "text": full_prompt }]
-        }]
-    });
-
-    let resp = client.post(&endpoint).json(&body).send()?;
-    let status = resp.status();
-    let val: Value = resp.json()?;
-
-    if !status.is_success() {
-        let msg = val["error"]["message"]
-            .as_str()
-            .unwrap_or("Unknown Gemini API error")
-            .to_string();
-        return Err(AiError::Api(msg));
-    }
-
-    let text = val["candidates"][0]["content"]["parts"][0]["text"]
-        .as_str()
-        .unwrap_or("(No response text returned)")
-        .to_string();
-    Ok(text)
+    let ctx = format!("Active Page Title: {page_title}\nActive Page URL: {page_url}\n\n{page_text}");
+    ask_ai(AiProviderKind::Gemini, configured_key, model, "", &ctx, prompt)
 }
 
 // ============================================================================
@@ -119,6 +296,9 @@ pub enum RemoteCommand {
     EvalJs(String),
     SwitchTab(u64),
     TakeScreenshot,
+    ClickSelector(String),
+    TypeSelector { selector: String, text: String, submit: bool },
+    ScrollPage(i32),
 }
 
 pub struct ControlServerHandle {
@@ -395,6 +575,42 @@ pub fn mcp_tools_list() -> Value {
                 "type": "object",
                 "properties": { "tab_id": { "type": "integer" } }
             }
+        },
+        {
+            "name": "aether_screenshot",
+            "description": "Capture a PNG screenshot of the Aether Browser window (saved to Pictures/Aether)",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "aether_click",
+            "description": "Click an element matching a CSS selector in the active tab",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "selector": { "type": "string" } },
+                "required": ["selector"]
+            }
+        },
+        {
+            "name": "aether_type",
+            "description": "Focus and type text into an input matching a CSS selector in the active tab",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "selector": { "type": "string" },
+                    "text": { "type": "string" },
+                    "submit": { "type": "boolean" }
+                },
+                "required": ["selector", "text"]
+            }
+        },
+        {
+            "name": "aether_scroll",
+            "description": "Scroll the active page vertically by delta_y pixels (positive = down, negative = up)",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "delta_y": { "type": "integer" } },
+                "required": ["delta_y"]
+            }
         }
     ])
 }
@@ -506,6 +722,35 @@ pub fn handle_mcp_jsonrpc_opt(
                     let _ = cmd_tx.send(RemoteCommand::CloseTab(tid));
                     wake_ui();
                     "Closed tab.".to_string()
+                }
+                "aether_screenshot" => {
+                    let _ = cmd_tx.send(RemoteCommand::TakeScreenshot);
+                    wake_ui();
+                    "Captured screenshot to Pictures\\Aether.".to_string()
+                }
+                "aether_click" => {
+                    let sel = args["selector"].as_str().unwrap_or("");
+                    let _ = cmd_tx.send(RemoteCommand::ClickSelector(sel.to_string()));
+                    wake_ui();
+                    format!("Clicked selector: {sel}")
+                }
+                "aether_type" => {
+                    let sel = args["selector"].as_str().unwrap_or("");
+                    let text = args["text"].as_str().unwrap_or("");
+                    let submit = args["submit"].as_bool().unwrap_or(false);
+                    let _ = cmd_tx.send(RemoteCommand::TypeSelector {
+                        selector: sel.to_string(),
+                        text: text.to_string(),
+                        submit,
+                    });
+                    wake_ui();
+                    format!("Typed into selector: {sel}")
+                }
+                "aether_scroll" => {
+                    let dy = args["delta_y"].as_i64().unwrap_or(400) as i32;
+                    let _ = cmd_tx.send(RemoteCommand::ScrollPage(dy));
+                    wake_ui();
+                    format!("Scrolled page by {dy}px")
                 }
                 other => format!("Unknown tool: {other}"),
             };

@@ -7,7 +7,7 @@
 **A fast, stealth-mode desktop web browser for Windows written in Rust.**  
 *Custom pure-Rust web engine • WebView2 Dual-Mode • 3-Layer AdBlocker • Gemini AI • Universal MCP*
 
-[![Version](https://img.shields.io/badge/release-v0.5.1-0C0C0F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FaridBairamli/aether-browser/releases/latest)
+[![Version](https://img.shields.io/badge/release-v1.0.0-0C0C0F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FaridBairamli/aether-browser/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-100%25-B7410E?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Windows-11%20%7C%2010%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FaridBairamli/aether-browser/releases)
 [![MCP](https://img.shields.io/badge/Universal-MCP%20Ready-22C55E?style=for-the-badge)](#universal-mcp-integration-claude-code-codex-cursor-antigravity--more)
@@ -52,7 +52,7 @@
 
 Aether exposes a **standard Model Context Protocol (MCP)** server over both **Streamable HTTP** (`http://127.0.0.1:47777/mcp`) and **Stdio** (`aether.exe --mcp-stdio`), so any AI coding agent or desktop assistant can inspect and control your browser.
 
-- **Tools Exposed:** `aether_list_tabs`, `aether_open_tab`, `aether_navigate`, `aether_get_page_content`, `aether_get_page_links`, `aether_eval_js`, `aether_close_tab`
+- **Tools Exposed (11):** `aether_list_tabs`, `aether_open_tab`, `aether_navigate`, `aether_get_page_content`, `aether_get_page_links`, `aether_eval_js`, `aether_close_tab`, `aether_screenshot`, `aether_click`, `aether_type`, `aether_scroll`
 - **In-App Quick Setup:** Click the green **`● MCP`** badge inside Aether's address bar for 1-click copyable configs.
 
 ### Claude Code
