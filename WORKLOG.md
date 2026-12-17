@@ -290,3 +290,15 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   18. **Built-in GitHub Auto-Updater (#20):** Checks GitHub Releases on startup and surfaces an `↑ vX.Y.Z` update pill in the top bar.
 - **Where:** `Cargo.toml`, `README.md`, `crates/engine-net/`, `crates/browser-storage/`, `crates/browser-plugins/`, `crates/browser-ai/`, `crates/browser-app/`.
 - **Why:** Deliver the complete **Aether Browser v1.0.0** flagship desktop release.
+
+---
+
+## 2026-12-18 — v1.0.1: Live Visual QA Bug Fixes
+
+- **What:** Fixed 4 real UI bugs caught during live click & screenshot QA of `v1.0.0`:
+  1. Replaced missing-glyph `◆` (`□` box) with Segoe-safe `★` (Settings Appearance tab) and `⚙` (internal page address bar icon).
+  2. Replaced white-on-white `aether://` sidebar tab badges in `theme.rs::site_badge` with distinct color-coded badges (`⚙` indigo Settings, `T` emerald Tasks, `P` amber Plugins, `🕒` sky History, `★` violet Bookmarks, `↓` cyan Downloads, `A` slate New Tab).
+  3. Reordered `render_left_sidebar` before `render_find_bar` so `Ctrl+F`'s `"Find:"` label is never covered by the `52px` left rail.
+  4. Added `.auto_shrink([false, false])` to `aether://tasks` `ScrollArea` to eliminate the mid-screen vertical scrollbar/border line on wide monitors.
+- **Where:** `crates/browser-app/src/theme.rs`, `crates/browser-app/src/main.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
+- **Why:** Polish every visual detail caught by real end-to-end screenshot inspection.

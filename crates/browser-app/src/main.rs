@@ -371,7 +371,7 @@ impl SettingsTab {
     fn icon(self) -> &'static str {
         match self {
             SettingsTab::General => "⚙",
-            SettingsTab::Appearance => "◆",
+            SettingsTab::Appearance => "★",
             SettingsTab::Privacy => "🔒",
             SettingsTab::Performance => "⚡",
             SettingsTab::AiMcp => "●",
@@ -2303,7 +2303,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                 // Subtle security lock / live blocked-ad shield trigger
                                 let active_blocked = self.tabs[self.active_tab].blocked_count;
                                 let lock_str = if active_url.starts_with("aether://") {
-                                    "◆".to_string()
+                                    "⚙".to_string()
                                 } else if active_blocked > 0 {
                                     format!("🛡 {active_blocked}")
                                 } else {
@@ -5766,9 +5766,9 @@ if ($h -ne [IntPtr]::Zero) {{
                 });
             }
             "aether://tasks" => {
-                ScrollArea::vertical().show(ui, |ui| {
+                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
-                        ui.set_max_width(780.0);
+                        ui.set_max_width(820.0);
                         let ram_mb = get_process_memory_mb();
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Aether Task Manager").size(22.0).strong().color(p.text));
@@ -6590,8 +6590,8 @@ impl eframe::App for AetherApp {
         self.handle_shortcuts(ctx);
         self.handle_frameless_resize(ctx);
         self.render_stealth_top_bar(ctx);
-        self.render_find_bar(ctx);
         self.render_left_sidebar(ctx);
+        self.render_find_bar(ctx);
 
         // Right Productivity Drawer (Multi-AI, Notes, Bitwarden Vault)
         let p = self.palette();

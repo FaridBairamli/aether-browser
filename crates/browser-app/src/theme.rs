@@ -466,7 +466,16 @@ pub fn site_badge(url: &str, title: &str, is_private: bool, default_accent: Colo
         return ("P".to_string(), Color32::from_rgb(168, 85, 247));
     }
     if url.starts_with("aether://") {
-        return ("◆".to_string(), default_accent);
+        let _ = default_accent;
+        return match url {
+            "aether://settings" => ("⚙".to_string(), Color32::from_rgb(99, 102, 241)),
+            "aether://tasks" => ("T".to_string(), Color32::from_rgb(16, 185, 129)),
+            "aether://plugins" => ("P".to_string(), Color32::from_rgb(245, 158, 11)),
+            "aether://history" => ("🕒".to_string(), Color32::from_rgb(14, 165, 233)),
+            "aether://bookmarks" => ("★".to_string(), Color32::from_rgb(168, 85, 247)),
+            "aether://downloads" => ("↓".to_string(), Color32::from_rgb(6, 182, 212)),
+            _ => ("A".to_string(), Color32::from_rgb(71, 85, 105)),
+        };
     }
     let host = domain_from_url(url);
     let clean = host.strip_prefix("www.").unwrap_or(&host);
