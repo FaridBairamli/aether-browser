@@ -21,6 +21,7 @@ browser-plugins.workspace = true
 eframe.workspace = true
 egui.workspace = true
 wry.workspace = true
+raw-window-handle = "0.6"
 wgpu = { version = "24", features = ["dx12"] }
 url.workspace = true
 serde.workspace = true

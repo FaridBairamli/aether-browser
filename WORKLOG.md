@@ -134,3 +134,11 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   3. Removed the full-bar `titlebar_drag` overlay that was intercepting URL bar clicks, replaced it with non-overlapping left/right drag spacers, and added auto-select-all (`CCursorRange` `0..len`, like `Ctrl+A`) when clicking/focusing the URL bar.
 * **Where:** `crates/browser-app/src/theme.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
 * **Why:** User reported missing close/maximize glyphs, monogram letters instead of real site favicons, and intermittent URL bar clicks. Visually verified live (`PID 6384`, `1360x860`).
+
+### [2026-12-17 10:44] Win32 Focus Reclamation, Native Drag/Snap & Animated Zero-Reflow Sliding Sidebar
+* **What:**
+  1. Added `crates/browser-app/src/win32_utils.rs` providing native Win32 `SetFocus`, `WM_NCLBUTTONDOWN(HTCAPTION)` titlebar dragging (enabling native Aero Snap on screen edges), `MonitorFromWindow` + `SetWindowPos` snapping for `Win + Left/Right/Up/Down`, and `EnumChildWindows` + `CreateRectRgn` + `SetWindowRgn` left-edge clipping for child WebView2 HWNDs.
+  2. Reclaimed Win32 keyboard focus from child WebView2 whenever clicking in Aether's chrome or focusing the URL bar / `Ctrl+K`, fixing inability to type in the omnibox after interacting with a WebView2 page.
+  3. Made the `52px` left favicon rail stay fixed in layout (zero website resize/reflow) while rendering the expanded `234px` sidebar as a smooth `160ms` animated sliding overlay (`egui::Area`), smoothly clipping WebView2's left edge underneath without reflowing the page.
+* **Where:** `crates/browser-app/Cargo.toml`, `crates/browser-app/src/win32_utils.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
+* **Why:** User reported inability to drag/snap the frameless window, inability to type in the URL bar after focusing WebView2, and wanted a smooth animated sliding overlay sidebar that doesn't resize the webpage. Verified live (`PID 12728`, `MCP=ok`).
