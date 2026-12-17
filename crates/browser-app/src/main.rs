@@ -2262,6 +2262,61 @@ if ($h -ne [IntPtr]::Zero) {{
                         });
                     self.extensions_bar_rect = ext_bar_resp.response.rect;
 
+                    // Downloads & Settings quick icons directly to the right of the search/extensions bar
+                    Frame::new()
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(4, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                let dl_active = active_url == "aether://downloads";
+                                let (dl_rect, dl_resp) =
+                                    ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+                                if dl_active {
+                                    ui.painter().rect_filled(dl_rect, CornerRadius::same(6), p.surface_active);
+                                } else if dl_resp.hovered() {
+                                    ui.painter().rect_filled(dl_rect, CornerRadius::same(6), p.surface_hover);
+                                }
+                                ui.painter().text(
+                                    dl_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "↓",
+                                    FontId::proportional(13.5),
+                                    if dl_active || dl_resp.hovered() { p.text } else { p.text_muted },
+                                );
+                                if dl_resp.hovered() {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if dl_resp.on_hover_text("Downloads (Ctrl+J)").clicked() {
+                                    self.open_new_tab("aether://downloads".to_string(), false, ctx);
+                                }
+
+                                let cfg_active = active_url == "aether://settings";
+                                let (cfg_rect, cfg_resp) =
+                                    ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+                                if cfg_active {
+                                    ui.painter().rect_filled(cfg_rect, CornerRadius::same(6), p.surface_active);
+                                } else if cfg_resp.hovered() {
+                                    ui.painter().rect_filled(cfg_rect, CornerRadius::same(6), p.surface_hover);
+                                }
+                                ui.painter().text(
+                                    cfg_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "⚙",
+                                    FontId::proportional(13.5),
+                                    if cfg_active || cfg_resp.hovered() { p.text } else { p.text_muted },
+                                );
+                                if cfg_resp.hovered() {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if cfg_resp.on_hover_text("Settings").clicked() {
+                                    self.open_new_tab("aether://settings".to_string(), false, ctx);
+                                }
+                            });
+                        });
+
                     // Far-right minimalist vector Windows controls + draggable right spacer
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
@@ -3329,7 +3384,7 @@ if ($h -ne [IntPtr]::Zero) {{
         let y0 = dock_y;
         let curve_r = 14.0_f32;
         let arc_len = std::f32::consts::FRAC_PI_2 * curve_r;
-        let step = 33.0_f32;
+        let step = 42.0_f32;
         let total_travel = 2.0 * step + arc_len;
 
         // Subtle horizontal dock pill background fades in as the train arrives horizontally
@@ -3427,10 +3482,18 @@ if ($h -ne [IntPtr]::Zero) {{
             self.palette_selected = 0;
         }
 
-        // Train Car 1 (middle): ⚙ Settings — follows Car 0's exact path around the corner
-        let pos_settings = l_track_pos(-arc_len - step + anim_t * total_travel, x0, y0, curve_r);
-        if dock_icon_at(ui, "dock_settings", pos_settings, "⚙", 14.0, 1.0, "Settings") {
-            self.open_new_tab("aether://settings".to_string(), false, ctx);
+        // Train Car 1 (middle): ★ Bookmarks — follows Car 0's exact path around the corner
+        let pos_bookmarks = l_track_pos(-arc_len - step + anim_t * total_travel, x0, y0, curve_r);
+        if dock_icon_at(
+            ui,
+            "dock_bookmarks",
+            pos_bookmarks,
+            "★",
+            13.5,
+            1.0,
+            "Bookmarks (Ctrl+B)",
+        ) {
+            self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
         }
 
         // Train Car 2 (tail): + New Tab — follows Car 1's exact path around the corner
@@ -3448,42 +3511,20 @@ if ($h -ne [IntPtr]::Zero) {{
             self.open_new_tab("aether://newtab".to_string(), false, ctx);
         }
 
-        // Extra horizontal quick-dock icons fade in cleanly to the right once expanded
+        // History quick-dock icon fades in cleanly to the right once expanded
         if anim_t > 0.45 {
             let extra_a = ((anim_t - 0.45) / 0.55).clamp(0.0, 1.0);
             let base_x = x0 + curve_r + 2.0 * step;
             if dock_icon_at(
                 ui,
                 "dock_history",
-                Pos2::new(base_x + 33.0, y0),
+                Pos2::new(base_x + step, y0),
                 "🕒",
                 13.0,
                 extra_a,
                 "History (Ctrl+H)",
             ) {
                 self.open_new_tab("aether://history".to_string(), false, ctx);
-            }
-            if dock_icon_at(
-                ui,
-                "dock_bookmarks",
-                Pos2::new(base_x + 66.0, y0),
-                "★",
-                13.0,
-                extra_a,
-                "Bookmarks (Ctrl+B)",
-            ) {
-                self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
-            }
-            if dock_icon_at(
-                ui,
-                "dock_downloads",
-                Pos2::new(base_x + 99.0, y0),
-                "↓",
-                14.0,
-                extra_a,
-                "Downloads (Ctrl+J)",
-            ) {
-                self.open_new_tab("aether://downloads".to_string(), false, ctx);
             }
         }
 

@@ -231,3 +231,14 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
 - **What:** Refreshed `README.md` to highlight all features through `v0.4.5` (3-layer WebView2 + Rust AdBlocker, Extensions Bar, Universal MCP for Claude Code/Codex/Cursor/Antigravity, locked-height sidebar + train-track dock animations, and `PROJECT_INDEX.md` link), pushed to GitHub, and updated the GitHub repository About description and topics.
 - **Where:** `README.md`, GitHub repository metadata (`FaridBairamli/aether-browser`).
 - **Why:** Keep the public GitHub landing page, README, and repository metadata accurate and up to date with `v0.4.5`.
+
+---
+
+## 2026-12-17 — v0.4.6: Downloads & Settings Icons Moved Right of Search Bar
+
+- **What:**
+  1. **Top-Bar Downloads & Settings Pill:** Added a matching carbon pill directly to the right of the search bar & Extensions Bar containing **Downloads (`↓`)** (`aether://downloads`) and **Settings (`⚙`)** (`aether://settings`) with active highlight states and tooltips.
+  2. **Streamlined Sidebar Bottom Dock:** Removed `⚙` and `↓` from the left sidebar bottom dock and balanced the remaining 4 icons (`+`, `★`, `👤`, `🕒`) along the L-curve train-track animation (`step = 42px`).
+  3. **Versioned Release (`v0.4.6`):** Bumped workspace, installer, and README versions to `0.4.6` and packaged `dist/Aether-0.4.6-win64.zip` while preserving `0.3.0`–`0.4.5`.
+- **Where:** `crates/browser-app/src/main.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
+- **Why:** Place Downloads and Settings in immediate reach right beside the search bar and keep the sliding sidebar bottom dock uncluttered.
