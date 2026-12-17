@@ -389,9 +389,9 @@ pub fn render_right_drawer(
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut state.active_tab, RightPanelTab::Gemini, "✦ Gemini");
-                ui.selectable_value(&mut state.active_tab, RightPanelTab::Notes, "✎ Notes");
-                ui.selectable_value(&mut state.active_tab, RightPanelTab::Vault, "🔑 Vault");
+                ui.selectable_value(&mut state.active_tab, RightPanelTab::Gemini, "Gemini AI");
+                ui.selectable_value(&mut state.active_tab, RightPanelTab::Notes, "Notes");
+                ui.selectable_value(&mut state.active_tab, RightPanelTab::Vault, "Vault");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, "×", 13.0, p, false, "Close Panel").clicked() {
                         state.open = false;
@@ -419,7 +419,7 @@ pub fn render_right_drawer(
                     }
 
                     ui.horizontal(|ui| {
-                        if pill_chip(ui, "✦ Summarize Page", p, true).clicked() && !state.ai_loading {
+                        if pill_chip(ui, "Summarize Page", p, true).clicked() && !state.ai_loading {
                             action = Some(RightPanelAction::AskGemini(
                                 "Summarize this page in 4 concise bullet points.".to_string(),
                             ));

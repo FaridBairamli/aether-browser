@@ -4,13 +4,13 @@
 [Setup]
 AppId={{A7E4B210-9F53-4C1B-8D61-AETHER030001}
 AppName=Aether Browser
-AppVersion=0.3.0
+AppVersion=0.4.0
 AppPublisher=Aether Contributors
 DefaultDirName={localappdata}\Aether
 DefaultGroupName=Aether Browser
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=Aether-Setup-0.3.0
+OutputBaseFilename=Aether-Setup-0.4.0
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -24,6 +24,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "C:\Users\Farid\AppData\Local\aether-target\release\aether.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\aether.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Aether Browser"; Filename: "{app}\aether.exe"

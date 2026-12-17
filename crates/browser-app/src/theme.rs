@@ -350,6 +350,91 @@ pub fn pill_chip(ui: &mut egui::Ui, label: &str, p: Palette, primary: bool) -> e
     resp
 }
 
+/// Crisp pure-vector magnifying glass search icon (zero font glyph dependencies).
+pub fn paint_search_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.35_f32, color);
+    let lens = Pos2::new(center.x - 1.5, center.y - 1.5);
+    painter.circle_stroke(lens, 4.2, stroke);
+    painter.line_segment(
+        [
+            Pos2::new(lens.x + 3.0, lens.y + 3.0),
+            Pos2::new(lens.x + 6.2, lens.y + 6.2),
+        ],
+        stroke,
+    );
+}
+
+/// Crisp pure-vector clock history icon (zero font glyph dependencies).
+pub fn paint_clock_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.25_f32, color);
+    painter.circle_stroke(center, 5.2, stroke);
+    painter.line_segment([center, Pos2::new(center.x, center.y - 3.0)], stroke);
+    painter.line_segment([center, Pos2::new(center.x + 2.4, center.y + 1.2)], stroke);
+}
+
+/// Crisp pure-vector 4-point sparkle + "Gemini" chip (zero missing-glyph boxes).
+pub fn gemini_chip(ui: &mut egui::Ui, p: Palette, active: bool) -> egui::Response {
+    let fg = if active {
+        if p.accent.r() > 200 && p.accent.g() > 200 && p.accent.b() > 200 {
+            Color32::from_rgb(9, 9, 11)
+        } else {
+            Color32::WHITE
+        }
+    } else {
+        p.text
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap("Gemini".to_string(), FontId::proportional(11.5), fg);
+    let desired = Vec2::new(galley.size().x + 26.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let bg = if active {
+        if resp.hovered() {
+            Color32::from_rgb(220, 220, 226)
+        } else {
+            p.accent
+        }
+    } else if resp.hovered() {
+        p.surface_hover
+    } else {
+        Color32::from_rgb(26, 26, 31)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    if !active {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0_f32, p.border),
+            StrokeKind::Inside,
+        );
+    }
+    // Draw crisp 4-point vector diamond sparkle
+    let sc = Pos2::new(rect.min.x + 11.0, rect.center().y);
+    let r = 4.2;
+    let pts = vec![
+        Pos2::new(sc.x, sc.y - r),
+        Pos2::new(sc.x + 1.3, sc.y - 1.3),
+        Pos2::new(sc.x + r, sc.y),
+        Pos2::new(sc.x + 1.3, sc.y + 1.3),
+        Pos2::new(sc.x, sc.y + r),
+        Pos2::new(sc.x - 1.3, sc.y + 1.3),
+        Pos2::new(sc.x - r, sc.y),
+        Pos2::new(sc.x - 1.3, sc.y - 1.3),
+    ];
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, fg, Stroke::NONE));
+
+    ui.painter().galley(
+        Pos2::new(rect.min.x + 19.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        Color32::WHITE,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
 pub fn domain_from_url(url: &str) -> String {
     url::Url::parse(url)
         .ok()

@@ -142,3 +142,12 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   3. Made the `52px` left favicon rail stay fixed in layout (zero website resize/reflow) while rendering the expanded `234px` sidebar as a smooth `160ms` animated sliding overlay (`egui::Area`), smoothly clipping WebView2's left edge underneath without reflowing the page.
 * **Where:** `crates/browser-app/Cargo.toml`, `crates/browser-app/src/win32_utils.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
 * **Why:** User reported inability to drag/snap the frameless window, inability to type in the URL bar after focusing WebView2, and wanted a smooth animated sliding overlay sidebar that doesn't resize the webpage. Verified live (`PID 12728`, `MCP=ok`).
+
+### [2026-12-17 11:06] Release v0.4.0 — Official Aether App Icon & Vector UI Icons
+* **What:**
+  1. Processed user's Stealth Rust-Forged Wing logo into a transparent 256×256 squircle PNG (`assets/aether.png`) and multi-size Windows icon (`assets/aether.ico` — 16/32/48/256px).
+  2. Embedded `assets/aether.ico` directly into `aether.exe` via `crates/browser-app/build.rs` (`winresource`), loaded `assets/aether.png` into `ViewportBuilder::with_icon(...)` for the Windows taskbar/window icon, and rendered the real Aether logo in the top-left titlebar.
+  3. Replaced missing-glyph `□` boxes in the omnibox suggestions dropdown and Gemini chip with pure `egui::Painter` vector shapes (`paint_search_icon`, `paint_clock_icon`, `gemini_chip` 4-point sparkle).
+  4. Bumped workspace & installer version to **`0.4.0`**, preserved `dist/Aether-0.3.0-win64/`, packaged `dist/Aether-0.4.0-win64/` (`17.92 MB` exe) and `dist/Aether-0.4.0-win64.zip` (`8.09 MB`), tagged `v0.3.0` + `v0.4.0`, and published GitHub Release `v0.4.0`.
+* **Where:** `assets/aether.png`, `assets/aether.ico`, `Cargo.toml`, `crates/browser-app/Cargo.toml`, `crates/browser-app/build.rs`, `crates/browser-app/src/theme.rs`, `crates/browser-app/src/panels.rs`, `crates/browser-app/src/main.rs`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
+* **Why:** User provided the official Aether logo, reported `□` missing-glyph boxes in search suggestions & Gemini chip, and requested versioned releases preserving older versions. Visually verified live (`PID 12352`, `1360x860`).

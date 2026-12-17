@@ -37,14 +37,27 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use theme::{
-    apply_theme, domain_from_url, icon_button, icon_button_enabled, install_windows_fonts,
-    pill_chip, site_badge, truncate, window_control_btn, Palette, WinControlKind,
+    apply_theme, domain_from_url, gemini_chip, icon_button, icon_button_enabled,
+    install_windows_fonts, paint_clock_icon, paint_search_icon, pill_chip, site_badge, truncate,
+    window_control_btn, Palette, WinControlKind,
 };
 use webview_host::{should_auto_webview, WebViewHost};
 use win32_utils::{
     clip_child_webviews_left, hwnd_from_frame, is_win_key_down, reclaim_keyboard_focus,
     snap_window, start_window_drag, trim_windows_working_set, SnapDirection,
 };
+
+const APP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/aether.png");
+
+fn load_window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(APP_LOGO_PNG).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width: w,
+        height: h,
+    })
+}
 
 fn main() -> eframe::Result<()> {
     env_logger::init();
@@ -78,13 +91,18 @@ fn main() -> eframe::Result<()> {
     #[cfg(not(target_os = "windows"))]
     let wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Aether")
+        .with_inner_size([1360.0, 860.0])
+        .with_min_inner_size([800.0, 520.0])
+        .with_decorations(false)
+        .with_transparent(false);
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Aether")
-            .with_inner_size([1360.0, 860.0])
-            .with_min_inner_size([800.0, 520.0])
-            .with_decorations(false)
-            .with_transparent(false),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
         wgpu_options,
         ..Default::default()
@@ -315,6 +333,7 @@ struct AetherApp {
     webview_host: WebViewHost,
     favicons: HashMap<String, TextureHandle>,
     favicon_requested: HashSet<String>,
+    app_logo_tex: Option<TextureHandle>,
     suggestions: Vec<String>,
     last_suggest_query: String,
     last_typed_at: Option<Instant>,
@@ -383,6 +402,9 @@ impl AetherApp {
             }
         };
 
+        let app_logo_tex = decode_image_to_color_image(APP_LOGO_PNG)
+            .map(|img| cc.egui_ctx.load_texture("aether-app-logo", img, TextureOptions::LINEAR));
+
         let mut app = Self {
             tabs: Vec::new(),
             active_tab: 0,
@@ -408,6 +430,7 @@ impl AetherApp {
             webview_host: WebViewHost::new(),
             favicons: HashMap::new(),
             favicon_requested: HashSet::new(),
+            app_logo_tex,
             suggestions: Vec::new(),
             last_suggest_query: String::new(),
             last_typed_at: None,
@@ -1747,22 +1770,26 @@ if ($h -ne [IntPtr]::Zero) {{
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
 
-                    // Far-left crisp monochrome "Æ  Aether" monogram (also draggable!)
+                    // Far-left real Aether app logo + "Aether" wordmark (draggable!)
                     let brand_resp = ui
                         .horizontal(|ui| {
-                            Frame::new()
-                                .fill(p.surface)
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(5, 2))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Æ")
-                                            .strong()
-                                            .size(12.0)
-                                            .color(if active_private { p.private_accent } else { p.text }),
-                                    );
-                                });
+                            if let Some(tex) = &self.app_logo_tex {
+                                ui.image((tex.id(), Vec2::new(20.0, 20.0)));
+                            } else {
+                                Frame::new()
+                                    .fill(p.surface)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(5, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("Æ")
+                                                .strong()
+                                                .size(12.0)
+                                                .color(if active_private { p.private_accent } else { p.text }),
+                                        );
+                                    });
+                            }
                             ui.label(
                                 RichText::new(if active_private { "Aether · Private" } else { "Aether" })
                                     .strong()
@@ -1941,10 +1968,10 @@ if ($h -ne [IntPtr]::Zero) {{
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
 
-                                    // ✦ Gemini chip
+                                    // Vector-sparkle Gemini chip (zero missing-glyph boxes)
                                     let gemini_open = self.right_panel.open
                                         && self.right_panel.active_tab == RightPanelTab::Gemini;
-                                    if pill_chip(ui, "◆ Gemini", p, gemini_open)
+                                    if gemini_chip(ui, p, gemini_open)
                                         .on_hover_text("Toggle Gemini AI, Notes & Vault Sidebar")
                                         .clicked()
                                     {
@@ -3720,11 +3747,16 @@ if ($h -ne [IntPtr]::Zero) {{
                                 );
                                 ctx.set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            let icon = if *is_hist { "🕒" } else { "⌕" };
+                            let icon_center = Pos2::new(rect.min.x + 15.0, rect.center().y);
+                            if *is_hist {
+                                paint_clock_icon(ui.painter(), icon_center, p.text_muted);
+                            } else {
+                                paint_search_icon(ui.painter(), icon_center, p.text_muted);
+                            }
                             ui.painter().text(
-                                Pos2::new(rect.min.x + 10.0, rect.center().y),
+                                Pos2::new(rect.min.x + 30.0, rect.center().y),
                                 egui::Align2::LEFT_CENTER,
-                                format!("{icon}   {display}"),
+                                display,
                                 FontId::proportional(13.0),
                                 p.text,
                             );
