@@ -308,6 +308,12 @@ enum CommandAction {
     SwitchWorkspace(String),
 }
 
+struct OmniboxItem {
+    is_history: bool,
+    display: String,
+    target: String,
+}
+
 struct AetherApp {
     tabs: Vec<Tab>,
     active_tab: usize,
@@ -335,6 +341,8 @@ struct AetherApp {
     favicon_requested: HashSet<String>,
     app_logo_tex: Option<TextureHandle>,
     suggestions: Vec<String>,
+    omnibox_items: Vec<OmniboxItem>,
+    inline_autocomplete: Option<(String, String)>, // (ghost_suffix, full_url)
     last_suggest_query: String,
     last_typed_at: Option<Instant>,
     suggest_request_id: u64,
@@ -432,6 +440,8 @@ impl AetherApp {
             favicon_requested: HashSet::new(),
             app_logo_tex,
             suggestions: Vec::new(),
+            omnibox_items: Vec::new(),
+            inline_autocomplete: None,
             last_suggest_query: String::new(),
             last_typed_at: None,
             suggest_request_id: 0,
@@ -1366,7 +1376,7 @@ if ($h -ne [IntPtr]::Zero) {{
                 WorkerEvent::Suggestions { request_id, items } => {
                     if request_id == self.suggest_request_id {
                         self.suggestions = items;
-                        self.selected_suggestion = None;
+                        self.rebuild_omnibox_state();
                     }
                 }
                 WorkerEvent::FaviconLoaded { domain, image } => {
@@ -1706,6 +1716,80 @@ if ($h -ne [IntPtr]::Zero) {{
         }
     }
 
+    /// Recompute unified omnibox items (history matches + live suggestions) and inline URL completion.
+    fn rebuild_omnibox_state(&mut self) {
+        let q = self.address_input.trim();
+        let q_lower = q.to_ascii_lowercase();
+        self.omnibox_items.clear();
+        self.inline_autocomplete = None;
+
+        if q.len() < 2 || q.starts_with("aether://") {
+            return;
+        }
+
+        // 1. Find best inline host/URL autocomplete from Bookmarks + History (e.g. "yo" -> "youtube.com")
+        let mut hist_matches: Vec<(String, String)> = Vec::new();
+        if let Some(store) = &self.storage {
+            if let Ok(bms) = store.list_bookmarks() {
+                for b in bms {
+                    let host = domain_from_url(&b.url);
+                    let clean_host = host.strip_prefix("www.").unwrap_or(&host).to_ascii_lowercase();
+                    if clean_host.starts_with(&q_lower) && clean_host.len() > q_lower.len() && self.inline_autocomplete.is_none() {
+                        let suffix = clean_host[q_lower.len()..].to_string();
+                        self.inline_autocomplete = Some((suffix, b.url.clone()));
+                    }
+                    if clean_host.contains(&q_lower) || b.title.to_ascii_lowercase().contains(&q_lower) {
+                        hist_matches.push((b.title, b.url));
+                    }
+                }
+            }
+            if let Ok(hist) = store.search_history(q, 12) {
+                for h in hist {
+                    let host = domain_from_url(&h.url);
+                    let clean_host = host.strip_prefix("www.").unwrap_or(&host).to_ascii_lowercase();
+                    if self.inline_autocomplete.is_none()
+                        && !q.contains(char::is_whitespace)
+                        && clean_host.starts_with(&q_lower)
+                        && clean_host.len() > q_lower.len()
+                    {
+                        let suffix = clean_host[q_lower.len()..].to_string();
+                        let root_url = format!("https://{host}");
+                        self.inline_autocomplete = Some((suffix, root_url));
+                    }
+                    if !hist_matches.iter().any(|(_, u)| u == &h.url) {
+                        hist_matches.push((h.title, h.url));
+                    }
+                }
+            }
+        }
+
+        // Put top 3 history/bookmark matches first
+        for (title, url) in hist_matches.into_iter().take(3) {
+            self.omnibox_items.push(OmniboxItem {
+                is_history: true,
+                display: format!("{}  —  {}", truncate(&title, 34), truncate(&url, 44)),
+                target: url,
+            });
+        }
+
+        // Append live search suggestions (deduplicated)
+        for s in &self.suggestions {
+            if !self.omnibox_items.iter().any(|it| it.target.eq_ignore_ascii_case(s)) {
+                self.omnibox_items.push(OmniboxItem {
+                    is_history: false,
+                    display: s.clone(),
+                    target: s.clone(),
+                });
+            }
+        }
+
+        if let Some(sel) = self.selected_suggestion {
+            if sel >= self.omnibox_items.len() {
+                self.selected_suggestion = None;
+            }
+        }
+    }
+
     fn ensure_favicons(&mut self, ctx: &egui::Context) {
         let mut to_fetch = Vec::new();
         for tab in &self.tabs {
@@ -1924,6 +2008,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     }
                                 }
                                 if resp.changed() {
+                                    self.selected_suggestion = None;
                                     let q = self.address_input.trim().to_string();
                                     if q.len() >= 2 && !q.starts_with("aether://") {
                                         self.show_suggestions = true;
@@ -1932,35 +2017,74 @@ if ($h -ne [IntPtr]::Zero) {{
                                         self.show_suggestions = false;
                                         self.suggestions.clear();
                                     }
+                                    self.rebuild_omnibox_state();
                                 }
+
+                                // Draw inline ghost autocomplete suffix (e.g. "yo" + muted "utube.com")
+                                if resp.has_focus() && self.selected_suggestion.is_none() {
+                                    if let Some((suffix, _)) = &self.inline_autocomplete {
+                                        let typed_galley = ui.painter().layout_no_wrap(
+                                            self.address_input.clone(),
+                                            FontId::proportional(13.0),
+                                            p.text,
+                                        );
+                                        let ghost_x = resp.rect.min.x + typed_galley.size().x + 1.0;
+                                        if ghost_x + 20.0 < resp.rect.max.x {
+                                            ui.painter().text(
+                                                Pos2::new(ghost_x, resp.rect.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                suffix,
+                                                FontId::proportional(13.0),
+                                                Color32::from_rgb(113, 113, 122),
+                                            );
+                                        }
+                                    }
+                                }
+
                                 if resp.has_focus() {
                                     if ui.input(|i| i.key_pressed(Key::Escape)) {
                                         self.show_suggestions = false;
+                                        self.selected_suggestion = None;
                                     }
-                                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) && !self.suggestions.is_empty() {
+                                    // Tab accepts inline URL autocomplete into the input box
+                                    if ui.input(|i| i.key_pressed(Key::Tab)) {
+                                        if let Some((suffix, _)) = self.inline_autocomplete.clone() {
+                                            self.address_input.push_str(&suffix);
+                                            self.rebuild_omnibox_state();
+                                        }
+                                    }
+                                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) && !self.omnibox_items.is_empty() {
+                                        self.show_suggestions = true;
                                         self.selected_suggestion = Some(match self.selected_suggestion {
-                                            Some(idx) => (idx + 1) % self.suggestions.len(),
+                                            Some(idx) => (idx + 1) % self.omnibox_items.len(),
                                             None => 0,
                                         });
                                     }
-                                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) && !self.suggestions.is_empty() {
+                                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) && !self.omnibox_items.is_empty() {
+                                        self.show_suggestions = true;
                                         self.selected_suggestion = Some(match self.selected_suggestion {
-                                            Some(idx) => (idx + self.suggestions.len() - 1) % self.suggestions.len(),
-                                            None => self.suggestions.len() - 1,
+                                            Some(idx) => (idx + self.omnibox_items.len() - 1) % self.omnibox_items.len(),
+                                            None => self.omnibox_items.len() - 1,
                                         });
                                     }
                                 }
-                                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+
+                                let enter_pressed = (resp.has_focus() || resp.lost_focus())
+                                    && ui.input(|i| i.key_pressed(Key::Enter));
+                                if enter_pressed {
                                     let query = if let Some(sel) = self.selected_suggestion {
-                                        self.suggestions
+                                        self.omnibox_items
                                             .get(sel)
-                                            .cloned()
+                                            .map(|it| it.target.clone())
                                             .unwrap_or_else(|| self.address_input.clone())
+                                    } else if let Some((_, full_url)) = &self.inline_autocomplete {
+                                        full_url.clone()
                                     } else {
                                         self.address_input.clone()
                                     };
                                     self.show_suggestions = false;
                                     self.selected_suggestion = None;
+                                    self.inline_autocomplete = None;
                                     self.navigate_active(&query, ctx);
                                 }
 
@@ -2430,6 +2554,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     self.focus_address_bar = false;
                                 }
                                 if resp.changed() {
+                                    self.selected_suggestion = None;
                                     let q = self.address_input.trim().to_string();
                                     if q.len() >= 2 && !q.starts_with("aether://") {
                                         self.show_suggestions = true;
@@ -2438,35 +2563,74 @@ if ($h -ne [IntPtr]::Zero) {{
                                         self.show_suggestions = false;
                                         self.suggestions.clear();
                                     }
+                                    self.rebuild_omnibox_state();
                                 }
+
+                                // Draw inline ghost autocomplete suffix (e.g. "yo" + muted "utube.com")
+                                if resp.has_focus() && self.selected_suggestion.is_none() {
+                                    if let Some((suffix, _)) = &self.inline_autocomplete {
+                                        let typed_galley = ui.painter().layout_no_wrap(
+                                            self.address_input.clone(),
+                                            FontId::proportional(13.0),
+                                            p.text,
+                                        );
+                                        let ghost_x = resp.rect.min.x + typed_galley.size().x + 1.0;
+                                        if ghost_x + 20.0 < resp.rect.max.x {
+                                            ui.painter().text(
+                                                Pos2::new(ghost_x, resp.rect.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                suffix,
+                                                FontId::proportional(13.0),
+                                                Color32::from_rgb(113, 113, 122),
+                                            );
+                                        }
+                                    }
+                                }
+
                                 if resp.has_focus() {
                                     if ui.input(|i| i.key_pressed(Key::Escape)) {
                                         self.show_suggestions = false;
+                                        self.selected_suggestion = None;
                                     }
-                                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) && !self.suggestions.is_empty() {
+                                    // Tab accepts inline URL autocomplete into the input box
+                                    if ui.input(|i| i.key_pressed(Key::Tab)) {
+                                        if let Some((suffix, _)) = self.inline_autocomplete.clone() {
+                                            self.address_input.push_str(&suffix);
+                                            self.rebuild_omnibox_state();
+                                        }
+                                    }
+                                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) && !self.omnibox_items.is_empty() {
+                                        self.show_suggestions = true;
                                         self.selected_suggestion = Some(match self.selected_suggestion {
-                                            Some(idx) => (idx + 1) % self.suggestions.len(),
+                                            Some(idx) => (idx + 1) % self.omnibox_items.len(),
                                             None => 0,
                                         });
                                     }
-                                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) && !self.suggestions.is_empty() {
+                                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) && !self.omnibox_items.is_empty() {
+                                        self.show_suggestions = true;
                                         self.selected_suggestion = Some(match self.selected_suggestion {
-                                            Some(idx) => (idx + self.suggestions.len() - 1) % self.suggestions.len(),
-                                            None => self.suggestions.len() - 1,
+                                            Some(idx) => (idx + self.omnibox_items.len() - 1) % self.omnibox_items.len(),
+                                            None => self.omnibox_items.len() - 1,
                                         });
                                     }
                                 }
-                                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+
+                                let enter_pressed = (resp.has_focus() || resp.lost_focus())
+                                    && ui.input(|i| i.key_pressed(Key::Enter));
+                                if enter_pressed {
                                     let query = if let Some(sel) = self.selected_suggestion {
-                                        self.suggestions
+                                        self.omnibox_items
                                             .get(sel)
-                                            .cloned()
+                                            .map(|it| it.target.clone())
                                             .unwrap_or_else(|| self.address_input.clone())
+                                    } else if let Some((_, full_url)) = &self.inline_autocomplete {
+                                        full_url.clone()
                                     } else {
                                         self.address_input.clone()
                                     };
                                     self.show_suggestions = false;
                                     self.selected_suggestion = None;
+                                    self.inline_autocomplete = None;
                                     self.navigate_active(&query, ctx);
                                 }
 
@@ -3715,26 +3879,7 @@ if ($h -ne [IntPtr]::Zero) {{
         }
 
         let q = self.address_input.trim();
-        if q.len() < 2 {
-            return;
-        }
-
-        // Blend up to 3 local history matches + live search suggestions
-        let mut combined: Vec<(bool, String, String)> = Vec::new(); // (is_history, display, target)
-        if let Some(store) = &self.storage {
-            if let Ok(hist) = store.search_history(q, 3) {
-                for h in hist {
-                    combined.push((true, format!("{}  —  {}", truncate(&h.title, 34), truncate(&h.url, 42)), h.url));
-                }
-            }
-        }
-        for s in &self.suggestions {
-            if !combined.iter().any(|(_, _, t)| t.eq_ignore_ascii_case(s)) {
-                combined.push((false, s.clone(), s.clone()));
-            }
-        }
-
-        if combined.is_empty() {
+        if q.len() < 2 || self.omnibox_items.is_empty() {
             return;
         }
 
@@ -3754,7 +3899,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
                         ui.set_width(drop_w - 12.0);
-                        for (idx, (is_hist, display, target)) in combined.iter().enumerate() {
+                        for (idx, item) in self.omnibox_items.iter().enumerate() {
                             let is_sel = self.selected_suggestion == Some(idx);
                             let (rect, resp) = ui.allocate_exact_size(
                                 Vec2::new(drop_w - 14.0, 30.0),
@@ -3769,7 +3914,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                 ctx.set_cursor_icon(CursorIcon::PointingHand);
                             }
                             let icon_center = Pos2::new(rect.min.x + 15.0, rect.center().y);
-                            if *is_hist {
+                            if item.is_history {
                                 paint_clock_icon(ui.painter(), icon_center, p.text_muted);
                             } else {
                                 paint_search_icon(ui.painter(), icon_center, p.text_muted);
@@ -3777,12 +3922,12 @@ if ($h -ne [IntPtr]::Zero) {{
                             ui.painter().text(
                                 Pos2::new(rect.min.x + 30.0, rect.center().y),
                                 egui::Align2::LEFT_CENTER,
-                                display,
+                                &item.display,
                                 FontId::proportional(13.0),
                                 p.text,
                             );
                             if resp.clicked() {
-                                clicked_target = Some(target.clone());
+                                clicked_target = Some(item.target.clone());
                             }
                         }
                     });
@@ -3791,6 +3936,7 @@ if ($h -ne [IntPtr]::Zero) {{
         if let Some(target) = clicked_target {
             self.show_suggestions = false;
             self.selected_suggestion = None;
+            self.inline_autocomplete = None;
             self.navigate_active(&target, ctx);
         }
     }

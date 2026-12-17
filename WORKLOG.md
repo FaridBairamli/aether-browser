@@ -159,3 +159,16 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   3. Replaced the 3 missing-glyph `□` icons in the bottom dock (`❖`, `✎`, `⬒`) with crisp Segoe-safe icons (`↓`, `P`, `N`, `≡`), and added real favicon rendering to Pinned Tabs as well.
 * **Where:** `crates/browser-app/src/main.rs`, `dist/Aether-0.4.0-win64/aether.exe`.
 * **Why:** User annotated a sidebar layout sketch requesting `+ New Tab` below open tabs and `Personal`/`Work` workspaces docked at the bottom.
+
+---
+
+## 2026-12-17 — v0.4.1: Inline URL Autocomplete & Omnibox Selection Fix
+
+- **What:**
+  1. **Inline URL Autocomplete (History & Bookmarks):** Added `inline_autocomplete: Option<(String, String)>` and `rebuild_omnibox_state()` in `crates/browser-app/src/main.rs`. Typing a prefix (e.g., `yo`) now renders the muted ghost completion suffix (`utube.com`) directly inline inside the address bar. Pressing `Enter` navigates directly to the previewed URL (`https://www.youtube.com`); pressing `Tab` accepts the completion into the input box.
+  2. **Unified Omnibox Dropdown & Arrow-Key Selection Fix:** Introduced a single-source-of-truth `OmniboxItem` list (`self.omnibox_items`) combining top 3 matching history/bookmark entries with deduplicated live search suggestions. Fixed the bug where pressing `ArrowDown`/`ArrowUp` and `Enter` navigated to the uncompleted typed query or mismatched index instead of the highlighted suggestion.
+  3. **Dynamic Version Reporting & Semantic Versioning (`v0.4.1`):** Bumped workspace version (`Cargo.toml`), Inno Setup (`installer/aether.iss`), and PowerShell installer (`installer/Install-Aether.ps1`) to `0.4.1`. Replaced hardcoded `"0.3.0"` strings in `crates/browser-ai/src/lib.rs` (`/health` and MCP `initialize`) with `env!("CARGO_PKG_VERSION")` so future bumps (`v0.4.1`, `v0.4.2`, `v0.5`) stay automatically in sync.
+  4. **Versioned Release Archive:** Packaged `dist/Aether-0.4.1-win64/` and `dist/Aether-0.4.1-win64.zip` (`8.1 MB`) while preserving previous `0.3.0` and `0.4.0` releases.
+- **Where:** `Cargo.toml`, `crates/browser-app/src/main.rs`, `crates/browser-ai/src/lib.rs`, `installer/aether.iss`, `installer/Install-Aether.ps1`, `dist/Aether-0.4.1-win64.zip`.
+- **Why:** Provide Chrome/Arc-grade instant URL prediction from browsing history/bookmarks, ensure keyboard-driven suggestion selection always searches or opens the exact highlighted item, and maintain clean semantic versioning with full release history.
+- **Verification:** `cargo test --workspace` (12/12 unit tests passing, 0 warnings), `cargo build --release -p browser-app` (47.79s), live app `/health` confirmed `{"browser":"Aether","mcp_endpoint":"/mcp","status":"ok","version":"0.4.1"}`.

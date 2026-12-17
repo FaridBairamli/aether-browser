@@ -235,7 +235,7 @@ fn handle_connection(
             json!({
                 "status": "ok",
                 "browser": "Aether",
-                "version": "0.3.0",
+                "version": env!("CARGO_PKG_VERSION"),
                 "mcp_endpoint": "/mcp"
             }),
         ),
@@ -341,7 +341,7 @@ pub fn handle_mcp_jsonrpc(
             "id": id,
             "result": {
                 "protocolVersion": "2024-11-05",
-                "serverInfo": { "name": "aether-browser", "version": "0.3.0" },
+                "serverInfo": { "name": "aether-browser", "version": env!("CARGO_PKG_VERSION") },
                 "capabilities": { "tools": {} }
             }
         }),
