@@ -2759,6 +2759,8 @@ if ($h -ne [IntPtr]::Zero) {{
             return;
         }
         let p = self.palette();
+        let screen = ctx.screen_rect();
+        let overlay_h = (screen.height() - 44.0).max(200.0);
 
         if self.settings.sidebar_auto_collapse {
             let hover_zone_w = self.sidebar_anim_w.max(52.0);
@@ -2769,62 +2771,43 @@ if ($h -ne [IntPtr]::Zero) {{
             self.sidebar_hovered =
                 pointer_in || self.tab_context_menu.is_some() || self.adding_workspace;
 
-            // Smooth 160ms slide animation (52px <-> 234px)
-            let anim_t = ctx.animate_bool_with_time(
+            // Smooth 240ms eased slide + train-track animation (52px <-> 234px)
+            let raw_t = ctx.animate_bool_with_time(
                 egui::Id::new("aether_sidebar_slide_anim"),
                 self.sidebar_hovered,
-                0.16,
+                0.24,
             );
+            let anim_t = raw_t * raw_t * (3.0 - 2.0 * raw_t);
             self.sidebar_anim_w = 52.0 + (234.0 - 52.0) * anim_t;
 
-            // Fixed 52px docked rail so the website viewport NEVER resizes or reflows!
+            // Fixed 52px docked rail reserves permanent space so the webpage NEVER reflows
             egui::SidePanel::left("left_tab_sidebar")
                 .resizable(false)
                 .exact_width(52.0)
-                .frame(
-                    Frame::new().fill(p.shell_bg).inner_margin(Margin {
-                        left: 6,
-                        right: 6,
-                        top: 6,
-                        bottom: 10,
-                    }),
-                )
+                .frame(Frame::new().fill(p.shell_bg))
+                .show(ctx, |_ui| {});
+
+            // Single continuous animated drawer painted from 52px -> 234px with zero jump
+            let overlay_w = self.sidebar_anim_w;
+            egui::Area::new(egui::Id::new("left_sidebar_slide_overlay"))
+                .fixed_pos(Pos2::new(0.0, 44.0))
+                .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
-                    if anim_t <= 0.02 {
-                        self.render_compact_rail_contents(ui, ctx);
-                    }
+                    let drawer_rect = Rect::from_min_size(
+                        Pos2::new(0.0, 44.0),
+                        Vec2::new(overlay_w, overlay_h),
+                    );
+                    ui.set_clip_rect(drawer_rect);
+                    ui.painter().rect_filled(drawer_rect, CornerRadius::ZERO, p.shell_bg);
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(drawer_rect.max.x - 0.5, drawer_rect.min.y),
+                            Pos2::new(drawer_rect.max.x - 0.5, drawer_rect.max.y),
+                        ],
+                        Stroke::new(1.0_f32, p.border),
+                    );
+                    self.render_unified_sidebar(ui, ctx, anim_t, drawer_rect);
                 });
-
-            // Temporary sliding overlay drawer painted on top without changing webpage size
-            if anim_t > 0.02 {
-                let screen = ctx.screen_rect();
-                let overlay_w = self.sidebar_anim_w;
-                let overlay_h = (screen.height() - 44.0).max(200.0);
-
-                egui::Area::new(egui::Id::new("left_sidebar_slide_overlay"))
-                    .fixed_pos(Pos2::new(0.0, 44.0))
-                    .order(egui::Order::Foreground)
-                    .show(ctx, |ui| {
-                        ui.set_clip_rect(Rect::from_min_size(
-                            Pos2::new(0.0, 44.0),
-                            Vec2::new(overlay_w, overlay_h),
-                        ));
-                        Frame::new()
-                            .fill(p.shell_bg)
-                            .stroke(Stroke::new(1.0_f32, p.border))
-                            .inner_margin(Margin {
-                                left: 10,
-                                right: 8,
-                                top: 6,
-                                bottom: 10,
-                            })
-                            .show(ui, |ui| {
-                                ui.set_min_size(Vec2::new(overlay_w - 18.0, overlay_h - 16.0));
-                                ui.set_max_size(Vec2::new(overlay_w - 18.0, overlay_h - 16.0));
-                                self.render_expanded_sidebar_contents(ui, ctx, 234.0);
-                            });
-                    });
-            }
             return;
         }
 
@@ -2834,131 +2817,19 @@ if ($h -ne [IntPtr]::Zero) {{
         egui::SidePanel::left("left_tab_sidebar")
             .resizable(false)
             .exact_width(234.0)
-            .frame(
-                Frame::new().fill(p.shell_bg).inner_margin(Margin {
-                    left: 10,
-                    right: 8,
-                    top: 6,
-                    bottom: 10,
-                }),
-            )
+            .frame(Frame::new().fill(p.shell_bg))
             .show(ctx, |ui| {
-                self.render_expanded_sidebar_contents(ui, ctx, 234.0);
+                let drawer_rect = ui.max_rect();
+                self.render_unified_sidebar(ui, ctx, 1.0, drawer_rect);
             });
     }
 
-    fn render_compact_rail_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let p = self.palette();
-        let mut select_idx = None;
-
-        // 3A Stealth 52px Vertical Rail: rounded-square icon tiles + 2px bright white active bar
-        ui.vertical_centered(|ui| {
-            ScrollArea::vertical()
-                .id_salt("compact_tabs_scroll")
-                .max_height((ui.available_height() - 106.0).max(80.0))
-                .show(ui, |ui| {
-                    for (idx, tab) in self.tabs.iter().enumerate() {
-                        if tab.workspace_id != self.active_workspace_id {
-                            continue;
-                        }
-                        let active = idx == self.active_tab;
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 36.0), Sense::click());
-                        let tile_rect = Rect::from_center_size(
-                            Pos2::new(rect.center().x + 1.0, rect.center().y),
-                            Vec2::new(34.0, 34.0),
-                        );
-                        let fill = if active {
-                            p.surface_active
-                        } else if resp.hovered() {
-                            p.surface_hover
-                        } else {
-                            p.surface
-                        };
-                        ui.painter().rect_filled(tile_rect, CornerRadius::same(8), fill);
-                        ui.painter().rect_stroke(
-                            tile_rect,
-                            CornerRadius::same(8),
-                            Stroke::new(1.0_f32, p.border),
-                            StrokeKind::Inside,
-                        );
-                        if active {
-                            let bar = Rect::from_min_size(
-                                Pos2::new(rect.min.x - 4.0, tile_rect.min.y + 7.0),
-                                Vec2::new(2.0, tile_rect.height() - 14.0),
-                            );
-                            ui.painter().rect_filled(bar, CornerRadius::same(1), Color32::WHITE);
-                        }
-                        let domain = domain_from_url(&tab.url);
-                        if !tab.url.starts_with("aether://") {
-                            if let Some(tex) = self.favicons.get(&domain) {
-                                let img_rect = Rect::from_center_size(
-                                    tile_rect.center(),
-                                    Vec2::new(19.0, 19.0),
-                                );
-                                ui.painter().image(
-                                    tex.id(),
-                                    img_rect,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                            } else {
-                                let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                                ui.painter().circle_filled(tile_rect.center(), 9.5, col);
-                                ui.painter().text(
-                                    tile_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    ch,
-                                    FontId::proportional(10.5),
-                                    Color32::WHITE,
-                                );
-                            }
-                        } else {
-                            let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                            ui.painter().circle_filled(tile_rect.center(), 9.5, col);
-                            ui.painter().text(
-                                tile_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                ch,
-                                FontId::proportional(10.5),
-                                Color32::WHITE,
-                            );
-                        }
-                        if resp.hovered() {
-                            ctx.set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if resp.clicked() {
-                            select_idx = Some(idx);
-                        }
-                        ui.add_space(5.0);
-                    }
-                });
-        });
-
-        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            if icon_button(ui, "👤", 13.5, p, false, "Command Palette (Ctrl+K) / Profile").clicked() {
-                self.show_command_palette = true;
-                self.palette_query.clear();
-                self.palette_selected = 0;
-            }
-            if icon_button(ui, "⚙", 14.0, p, false, "Settings").clicked() {
-                self.open_new_tab("aether://settings".to_string(), false, ctx);
-            }
-            if icon_button(ui, "+", 16.0, p, false, "New Tab (Ctrl+T)").clicked() {
-                self.open_new_tab("aether://newtab".to_string(), false, ctx);
-            }
-        });
-
-        if let Some(i) = select_idx {
-            self.select_tab(i, ctx);
-        }
-    }
-
-    fn render_expanded_sidebar_contents(
+    fn render_unified_sidebar(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
-        panel_width: f32,
+        anim_t: f32,
+        drawer_rect: Rect,
     ) {
         let p = self.palette();
         let mut select_idx = None;
@@ -2966,126 +2837,112 @@ if ($h -ne [IntPtr]::Zero) {{
         let mut open_new_tab_clicked = false;
         let mut switch_ws: Option<String> = None;
 
-        let pinned_indices: Vec<usize> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.pinned && t.workspace_id == self.active_workspace_id)
-            .map(|(i, _)| i)
-            .collect();
+        // Allocate the full drawer rect so child layouts stay pinned cleanly
+        ui.set_min_size(drawer_rect.size());
 
-        if !pinned_indices.is_empty() {
-            ui.label(RichText::new("PINNED").size(10.0).strong().color(p.text_muted));
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for idx in pinned_indices {
+        let tab_area_top = drawer_rect.min.y + 6.0;
+        let tab_area_h = (drawer_rect.height() - 128.0).max(80.0);
+        let tab_area_rect = Rect::from_min_size(
+            Pos2::new(drawer_rect.min.x, tab_area_top),
+            Vec2::new(drawer_rect.width(), tab_area_h),
+        );
+
+        // 1. Locked-height Tab List (collapsed 34x34 tile -> expanded 216x34 card, exact same Y!)
+        let mut tab_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(tab_area_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        tab_ui.set_clip_rect(tab_area_rect);
+        tab_ui.spacing_mut().item_spacing = Vec2::new(0.0, 5.0);
+
+        let tile_left = drawer_rect.min.x + 9.0;
+        let tile_w = 34.0 + (216.0 - 34.0) * anim_t;
+        let text_alpha = ((anim_t - 0.16) / 0.84).clamp(0.0, 1.0);
+
+        ScrollArea::vertical()
+            .id_salt("unified_tabs_scroll")
+            .max_height(tab_area_h)
+            .show(&mut tab_ui, |ui| {
+                // Show pinned tabs first, then regular tabs, all using identical 34px row height
+                let ordered_indices: Vec<usize> = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.workspace_id == self.active_workspace_id && t.pinned)
+                    .map(|(i, _)| i)
+                    .chain(
+                        self.tabs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| t.workspace_id == self.active_workspace_id && !t.pinned)
+                            .map(|(i, _)| i),
+                    )
+                    .collect();
+
+                for idx in ordered_indices {
                     let tab = &self.tabs[idx];
                     let active = idx == self.active_tab;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 34.0), Sense::click());
-                    let fill = if active { p.surface_active } else if resp.hovered() { p.surface_hover } else { p.surface };
-                    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-                    if active {
-                        ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5_f32, p.accent), StrokeKind::Inside);
-                    }
-                    let domain = domain_from_url(&tab.url);
-                    if !tab.url.starts_with("aether://") {
-                        if let Some(tex) = self.favicons.get(&domain) {
-                            let img_rect = Rect::from_center_size(rect.center(), Vec2::new(18.0, 18.0));
-                            ui.painter().image(
-                                tex.id(),
-                                img_rect,
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        } else {
-                            let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                            ui.painter().circle_filled(rect.center(), 10.0, col);
-                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(11.0), Color32::WHITE);
-                        }
-                    } else {
-                        let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                        ui.painter().circle_filled(rect.center(), 10.0, col);
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(11.0), Color32::WHITE);
-                    }
-                    if resp.clicked() {
-                        select_idx = Some(idx);
-                    }
-                    if resp.secondary_clicked() {
-                        let pos = resp.interact_pointer_pos().unwrap_or(rect.center());
-                        self.tab_context_menu = Some((idx, Pos2::new(pos.x.clamp(12.0, panel_width - 176.0), pos.y)));
-                    }
-                }
-            });
-            ui.add_space(8.0);
-        }
-
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("TABS").size(10.0).strong().color(p.text_muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(egui::Label::new(RichText::new("Sleep").size(10.5).color(p.text_muted)).sense(Sense::click()))
-                    .on_hover_text("Hibernate inactive tabs to free RAM")
-                    .clicked()
-                {
-                    self.hibernate_inactive_tabs();
-                }
-            });
-        });
-        ui.add_space(4.0);
-
-        // Scrollable tab list with "+ New Tab" right below the last open tab
-        ScrollArea::vertical()
-            .id_salt("left_tabs_scroll")
-            .max_height((ui.available_height() - 106.0).max(80.0))
-            .show(ui, |ui| {
-                for (idx, tab) in self.tabs.iter().enumerate() {
-                    if tab.pinned || tab.workspace_id != self.active_workspace_id {
-                        continue;
-                    }
-                    let active = idx == self.active_tab;
                     let in_split = self.split_tab == Some(idx);
-                    let row_w = ui.available_width();
-                    let (row_rect, row_resp) =
-                        ui.allocate_exact_size(Vec2::new(row_w, 34.0), Sense::click());
+
+                    let (row_alloc, _) =
+                        ui.allocate_exact_size(Vec2::new(drawer_rect.width(), 34.0), Sense::hover());
+                    let tile_rect = Rect::from_min_size(
+                        Pos2::new(tile_left, row_alloc.min.y),
+                        Vec2::new(tile_w, 34.0),
+                    );
+                    let row_resp =
+                        ui.interact(tile_rect, ui.id().with(("tab_row", tab.id)), Sense::click());
 
                     let close_rect = Rect::from_center_size(
-                        Pos2::new(row_rect.max.x - 16.0, row_rect.center().y),
+                        Pos2::new(tile_rect.max.x - 16.0, tile_rect.center().y),
                         Vec2::new(20.0, 20.0),
                     );
-                    let close_hovered = row_resp
-                        .hover_pos()
-                        .map(|pt| close_rect.contains(pt))
-                        .unwrap_or(false);
+                    let close_hovered = anim_t > 0.65
+                        && row_resp
+                            .hover_pos()
+                            .map(|pt| close_rect.contains(pt))
+                            .unwrap_or(false);
 
                     let fill = if active {
                         p.surface_active
                     } else if row_resp.hovered() {
                         p.surface_hover
                     } else {
-                        Color32::TRANSPARENT
+                        p.surface
                     };
 
-                    ui.painter().rect_filled(row_rect, CornerRadius::same(9), fill);
+                    ui.painter().rect_filled(tile_rect, CornerRadius::same(8), fill);
+                    ui.painter().rect_stroke(
+                        tile_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0_f32, p.border),
+                        StrokeKind::Inside,
+                    );
+
+                    // Active / split indicator bar locked to the left edge
                     if active || in_split {
                         let bar_col = if tab.is_private {
                             p.private_accent
                         } else if active {
-                            p.accent
+                            Color32::WHITE
                         } else {
                             p.success
                         };
-                        let accent_bar = Rect::from_min_size(
-                            Pos2::new(row_rect.min.x + 2.0, row_rect.min.y + 7.0),
-                            Vec2::new(2.5, row_rect.height() - 14.0),
+                        let bar = Rect::from_min_size(
+                            Pos2::new(drawer_rect.min.x + 2.0, tile_rect.min.y + 7.0),
+                            Vec2::new(2.0, tile_rect.height() - 14.0),
                         );
-                        ui.painter().rect_filled(accent_bar, CornerRadius::same(2), bar_col);
+                        ui.painter().rect_filled(bar, CornerRadius::same(1), bar_col);
                     }
 
-                    let badge_center = Pos2::new(row_rect.min.x + 20.0, row_rect.center().y);
+                    // Favicon locked at exact center of the 52px rail (x = +26.0, same Y always)
+                    let badge_center = Pos2::new(drawer_rect.min.x + 26.0, tile_rect.center().y);
                     let domain = domain_from_url(&tab.url);
                     if !tab.url.starts_with("aether://") {
                         if let Some(tex) = self.favicons.get(&domain) {
-                            let img_rect = Rect::from_center_size(badge_center, Vec2::new(17.0, 17.0));
+                            let img_rect =
+                                Rect::from_center_size(badge_center, Vec2::new(18.0, 18.0));
                             ui.painter().image(
                                 tex.id(),
                                 img_rect,
@@ -3093,50 +2950,77 @@ if ($h -ne [IntPtr]::Zero) {{
                                 Color32::WHITE,
                             );
                         } else {
-                            let (badge_char, badge_color) =
+                            let (ch, col) =
                                 site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                            ui.painter().circle_filled(badge_center, 9.5, badge_color);
+                            ui.painter().circle_filled(badge_center, 9.5, col);
                             ui.painter().text(
                                 badge_center,
                                 egui::Align2::CENTER_CENTER,
-                                badge_char,
+                                ch,
                                 FontId::proportional(10.5),
                                 Color32::WHITE,
                             );
                         }
                     } else {
-                        let (badge_char, badge_color) =
+                        let (ch, col) =
                             site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                        ui.painter().circle_filled(badge_center, 9.5, badge_color);
+                        ui.painter().circle_filled(badge_center, 9.5, col);
                         ui.painter().text(
                             badge_center,
                             egui::Align2::CENTER_CENTER,
-                            badge_char,
+                            ch,
                             FontId::proportional(10.5),
                             Color32::WHITE,
                         );
                     }
 
-                    let prefix = if tab.is_hibernated() { "· " } else { "" };
-                    let title = truncate(&format!("{prefix}{}", tab.title), 19);
-                    ui.painter().text(
-                        Pos2::new(row_rect.min.x + 36.0, row_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        title,
-                        FontId::proportional(13.0),
-                        if active { p.text } else { p.text_muted },
-                    );
+                    if tab.pinned {
+                        ui.painter().circle_filled(
+                            Pos2::new(badge_center.x + 9.0, badge_center.y - 9.0),
+                            2.5,
+                            p.accent,
+                        );
+                    }
 
-                    if row_resp.hovered() || active {
+                    // Tab title fades in cleanly to the right of the locked favicon
+                    if text_alpha > 0.01 {
+                        let prefix = if tab.is_hibernated() { "· " } else { "" };
+                        let title = truncate(&format!("{prefix}{}", tab.title), 19);
+                        let base_col = if active { p.text } else { p.text_muted };
+                        let col = Color32::from_rgba_unmultiplied(
+                            base_col.r(),
+                            base_col.g(),
+                            base_col.b(),
+                            (base_col.a() as f32 * text_alpha) as u8,
+                        );
+                        ui.painter().text(
+                            Pos2::new(drawer_rect.min.x + 48.0, tile_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            title,
+                            FontId::proportional(12.5),
+                            col,
+                        );
+                    }
+
+                    // Close button on expanded hover/active
+                    if anim_t > 0.65 && (row_resp.hovered() || active) {
+                        let close_alpha = ((anim_t - 0.65) / 0.35).clamp(0.0, 1.0);
                         if close_hovered {
                             ui.painter().rect_filled(close_rect, CornerRadius::same(5), p.border);
                         }
+                        let base_col = if close_hovered { p.text } else { p.text_muted };
+                        let col = Color32::from_rgba_unmultiplied(
+                            base_col.r(),
+                            base_col.g(),
+                            base_col.b(),
+                            (base_col.a() as f32 * close_alpha) as u8,
+                        );
                         ui.painter().text(
                             close_rect.center(),
                             egui::Align2::CENTER_CENTER,
                             "×",
                             FontId::proportional(13.0),
-                            if close_hovered { p.text } else { p.text_muted },
+                            col,
                         );
                     }
 
@@ -3151,47 +3035,77 @@ if ($h -ne [IntPtr]::Zero) {{
                         }
                     }
                     if row_resp.secondary_clicked() {
-                        let pos = row_resp.interact_pointer_pos().unwrap_or(row_rect.center());
+                        let pos = row_resp.interact_pointer_pos().unwrap_or(tile_rect.center());
                         self.tab_context_menu = Some((
                             idx,
-                            Pos2::new(pos.x.clamp(12.0, panel_width - 176.0), pos.y),
+                            Pos2::new(pos.x.clamp(12.0, 234.0 - 176.0), pos.y),
                         ));
                     }
-
-                    ui.add_space(3.0);
                 }
 
-                // "+ New Tab" pill placed directly below the last open tab
-                ui.add_space(4.0);
-                let new_tab_rect = ui.allocate_space(Vec2::new(ui.available_width(), 32.0)).1;
-                let nt_resp = ui.interact(new_tab_rect, ui.id().with("sidebar_new_tab"), Sense::click());
-                let nt_bg = if nt_resp.hovered() { p.surface_hover } else { p.surface };
-                ui.painter().rect_filled(new_tab_rect, CornerRadius::same(8), nt_bg);
-                ui.painter().rect_stroke(
-                    new_tab_rect,
-                    CornerRadius::same(8),
-                    Stroke::new(1.0_f32, p.border),
-                    StrokeKind::Inside,
-                );
-                ui.painter().text(
-                    Pos2::new(new_tab_rect.min.x + 12.0, new_tab_rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    "+   New Tab",
-                    FontId::proportional(12.5),
-                    p.text,
-                );
-                ui.painter().text(
-                    Pos2::new(new_tab_rect.max.x - 10.0, new_tab_rect.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    "Ctrl+T",
-                    FontId::proportional(10.5),
-                    p.text_muted,
-                );
-                if nt_resp.hovered() {
-                    ctx.set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if nt_resp.clicked() {
-                    open_new_tab_clicked = true;
+                // "+ New Tab" pill directly below the last tab (fades in smoothly when expanded)
+                if anim_t > 0.25 {
+                    let nt_alpha = ((anim_t - 0.25) / 0.75).clamp(0.0, 1.0);
+                    let (nt_alloc, _) =
+                        ui.allocate_exact_size(Vec2::new(drawer_rect.width(), 34.0), Sense::hover());
+                    let nt_rect = Rect::from_min_size(
+                        Pos2::new(tile_left, nt_alloc.min.y),
+                        Vec2::new(tile_w, 34.0),
+                    );
+                    let nt_resp =
+                        ui.interact(nt_rect, ui.id().with("sidebar_new_tab"), Sense::click());
+                    let bg_base = if nt_resp.hovered() { p.surface_hover } else { p.surface };
+                    let nt_bg = Color32::from_rgba_unmultiplied(
+                        bg_base.r(),
+                        bg_base.g(),
+                        bg_base.b(),
+                        (bg_base.a() as f32 * nt_alpha) as u8,
+                    );
+                    let nt_border = Color32::from_rgba_unmultiplied(
+                        p.border.r(),
+                        p.border.g(),
+                        p.border.b(),
+                        (p.border.a() as f32 * nt_alpha) as u8,
+                    );
+                    let nt_text = Color32::from_rgba_unmultiplied(
+                        p.text.r(),
+                        p.text.g(),
+                        p.text.b(),
+                        (p.text.a() as f32 * nt_alpha) as u8,
+                    );
+                    let nt_muted = Color32::from_rgba_unmultiplied(
+                        p.text_muted.r(),
+                        p.text_muted.g(),
+                        p.text_muted.b(),
+                        (p.text_muted.a() as f32 * nt_alpha) as u8,
+                    );
+                    ui.painter().rect_filled(nt_rect, CornerRadius::same(8), nt_bg);
+                    ui.painter().rect_stroke(
+                        nt_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0_f32, nt_border),
+                        StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        Pos2::new(nt_rect.min.x + 12.0, nt_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "+   New Tab",
+                        FontId::proportional(12.5),
+                        nt_text,
+                    );
+                    ui.painter().text(
+                        Pos2::new(nt_rect.max.x - 10.0, nt_rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        "Ctrl+T",
+                        FontId::proportional(10.5),
+                        nt_muted,
+                    );
+                    if nt_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if nt_resp.clicked() {
+                        open_new_tab_clicked = true;
+                    }
                 }
             });
 
@@ -3205,47 +3119,26 @@ if ($h -ne [IntPtr]::Zero) {{
             self.close_tab(i);
         }
 
-        // Bottom area: Quick Dock at very bottom, Workspaces strip right above it
-        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-            Frame::new()
-                .fill(p.sidebar_bg)
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .corner_radius(CornerRadius::same(9))
-                .inner_margin(Margin::symmetric(6, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if icon_button(ui, "🕒", 13.0, p, false, "History (Ctrl+H)").clicked() {
-                            self.open_new_tab("aether://history".to_string(), false, ctx);
-                        }
-                        if icon_button(ui, "★", 13.0, p, false, "Bookmarks (Ctrl+B)").clicked() {
-                            self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
-                        }
-                        if icon_button(ui, "↓", 14.0, p, false, "Downloads (Ctrl+J)").clicked() {
-                            self.open_new_tab("aether://downloads".to_string(), false, ctx);
-                        }
-                        if icon_button(ui, "P", 12.0, p, false, "Plugins & User Scripts").clicked() {
-                            self.open_new_tab("aether://plugins".to_string(), false, ctx);
-                        }
-                        if icon_button(ui, "N", 12.0, p, false, "Notes & Web Clipper").clicked() {
-                            self.right_panel.open = true;
-                            self.right_panel.active_tab = RightPanelTab::Notes;
-                        }
-                        if icon_button(ui, "≡", 14.0, p, false, "Switch to Top Tabs").clicked() {
-                            self.settings.tab_position = TabPosition::Top;
-                            self.persist_settings(ctx);
-                        }
-                    });
-                });
+        // 2. Workspaces Strip (Personal, Work, +) docked right above the bottom track (fades in)
+        let dock_y = drawer_rect.max.y - 24.0;
+        if anim_t > 0.35 {
+            let ws_rect = Rect::from_min_max(
+                Pos2::new(drawer_rect.min.x + 10.0, dock_y - 54.0),
+                Pos2::new(drawer_rect.max.x - 8.0, dock_y - 20.0),
+            );
+            let mut ws_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(ws_rect)
+                    .layout(Layout::bottom_up(Align::LEFT)),
+            );
+            ws_ui.set_clip_rect(drawer_rect);
 
-            ui.add_space(6.0);
-
-            // Workspaces Strip (Personal, Work, +) docked right above the bottom toolbar
             if self.adding_workspace {
-                ui.horizontal(|ui| {
+                ws_ui.horizontal(|ui| {
                     let resp = ui.add(
                         TextEdit::singleline(&mut self.new_workspace_name)
-                            .hint_text("Workspace name…")
-                            .desired_width(136.0),
+                            .hint_text("Workspace…")
+                            .desired_width(126.0),
                     );
                     if (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
                         || pill_chip(ui, "Add", p, true).clicked()
@@ -3253,7 +3146,8 @@ if ($h -ne [IntPtr]::Zero) {{
                         let name = self.new_workspace_name.trim().to_string();
                         if !name.is_empty() {
                             let id = format!("ws_{}", self.workspaces.len() + 1);
-                            let colors = [[14, 165, 233], [249, 115, 22], [236, 72, 153], [168, 85, 247]];
+                            let colors =
+                                [[14, 165, 233], [249, 115, 22], [236, 72, 153], [168, 85, 247]];
                             let rgb = colors[self.workspaces.len() % colors.len()];
                             self.workspaces.push(Workspace {
                                 id: id.clone(),
@@ -3266,50 +3160,217 @@ if ($h -ne [IntPtr]::Zero) {{
                         }
                     }
                 });
-                ui.add_space(4.0);
-            }
-
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
-                for ws in &self.workspaces {
-                    let is_active = ws.id == self.active_workspace_id;
-                    let ws_color = Color32::from_rgb(ws.color_rgb[0], ws.color_rgb[1], ws.color_rgb[2]);
-                    let fill = if is_active {
-                        Color32::from_rgba_unmultiplied(ws_color.r(), ws_color.g(), ws_color.b(), 44)
-                    } else {
-                        p.surface
-                    };
-                    let stroke = if is_active {
-                        Stroke::new(1.0_f32, ws_color)
-                    } else {
-                        Stroke::new(1.0_f32, p.border)
-                    };
-                    Frame::new()
-                        .fill(fill)
-                        .stroke(stroke)
-                        .corner_radius(CornerRadius::same(7))
-                        .inner_margin(Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            if ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new(&ws.name)
-                                            .size(11.5)
-                                            .color(if is_active { p.text } else { p.text_muted }),
+            } else {
+                ws_ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                    for ws in &self.workspaces {
+                        let is_active = ws.id == self.active_workspace_id;
+                        let ws_color =
+                            Color32::from_rgb(ws.color_rgb[0], ws.color_rgb[1], ws.color_rgb[2]);
+                        let fill = if is_active {
+                            Color32::from_rgba_unmultiplied(
+                                ws_color.r(),
+                                ws_color.g(),
+                                ws_color.b(),
+                                44,
+                            )
+                        } else {
+                            p.surface
+                        };
+                        let stroke = if is_active {
+                            Stroke::new(1.0_f32, ws_color)
+                        } else {
+                            Stroke::new(1.0_f32, p.border)
+                        };
+                        Frame::new()
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(10, 4))
+                            .show(ui, |ui| {
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(&ws.name)
+                                                .size(11.5)
+                                                .color(if is_active { p.text } else { p.text_muted }),
+                                        )
+                                        .sense(Sense::click()),
                                     )
-                                    .sense(Sense::click()),
-                                )
-                                .clicked()
-                            {
-                                switch_ws = Some(ws.id.clone());
-                            }
-                        });
-                }
-                if icon_button(ui, "+", 13.5, p, self.adding_workspace, "New Workspace").clicked() {
-                    self.adding_workspace = !self.adding_workspace;
-                }
-            });
-        });
+                                    .clicked()
+                                {
+                                    switch_ws = Some(ws.id.clone());
+                                }
+                            });
+                    }
+                    if icon_button(ui, "+", 13.5, p, self.adding_workspace, "New Workspace")
+                        .clicked()
+                    {
+                        self.adding_workspace = !self.adding_workspace;
+                    }
+                });
+            }
+        }
+
+        // 3. Bottom Dock — L-Curve "Train Track" Animation (vertical stack -> 90° curve -> horizontal row)
+        let x0 = drawer_rect.min.x + 26.0;
+        let y0 = dock_y;
+        let curve_r = 14.0_f32;
+        let arc_len = std::f32::consts::FRAC_PI_2 * curve_r;
+        let step = 33.0_f32;
+        let total_travel = 2.0 * step + arc_len;
+
+        // Subtle horizontal dock pill background fades in as the train arrives horizontally
+        if anim_t > 0.30 {
+            let bg_a = ((anim_t - 0.30) / 0.70).clamp(0.0, 1.0);
+            let pill_rect = Rect::from_min_max(
+                Pos2::new(drawer_rect.min.x + 10.0, y0 - 16.0),
+                Pos2::new(drawer_rect.max.x - 8.0, y0 + 16.0),
+            );
+            ui.painter().rect_filled(
+                pill_rect,
+                CornerRadius::same(9),
+                Color32::from_rgba_unmultiplied(
+                    p.sidebar_bg.r(),
+                    p.sidebar_bg.g(),
+                    p.sidebar_bg.b(),
+                    (p.sidebar_bg.a() as f32 * bg_a) as u8,
+                ),
+            );
+            ui.painter().rect_stroke(
+                pill_rect,
+                CornerRadius::same(9),
+                Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(
+                        p.border.r(),
+                        p.border.g(),
+                        p.border.b(),
+                        (p.border.a() as f32 * bg_a) as u8,
+                    ),
+                ),
+                StrokeKind::Inside,
+            );
+        }
+
+        // Helper closure to paint an interactive dock icon at any (x, y) center along the track
+        let dock_icon_at = |ui: &mut egui::Ui,
+                            id_salt: &str,
+                            center: Pos2,
+                            glyph: &str,
+                            size: f32,
+                            alpha: f32,
+                            tooltip: &str|
+         -> bool {
+            let rect = Rect::from_center_size(center, Vec2::new(28.0, 28.0));
+            let resp = ui
+                .interact(rect, ui.id().with(id_salt), Sense::click())
+                .on_hover_text(tooltip);
+            if resp.hovered() {
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::same(7),
+                    Color32::from_rgba_unmultiplied(
+                        p.surface_hover.r(),
+                        p.surface_hover.g(),
+                        p.surface_hover.b(),
+                        (p.surface_hover.a() as f32 * alpha) as u8,
+                    ),
+                );
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let base_col = if resp.hovered() { p.text } else { p.text_muted };
+            let col = Color32::from_rgba_unmultiplied(
+                base_col.r(),
+                base_col.g(),
+                base_col.b(),
+                (base_col.a() as f32 * alpha) as u8,
+            );
+            ui.painter().text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                FontId::proportional(size),
+                col,
+            );
+            resp.clicked()
+        };
+
+        // Train Car 0 (lead): 👤 Profile / Command Palette — moves around the corner first!
+        let pos_profile = l_track_pos(-arc_len + anim_t * total_travel, x0, y0, curve_r);
+        if dock_icon_at(
+            ui,
+            "dock_profile",
+            pos_profile,
+            "👤",
+            13.5,
+            1.0,
+            "Command Palette (Ctrl+K) / Profile",
+        ) {
+            self.show_command_palette = true;
+            self.palette_query.clear();
+            self.palette_selected = 0;
+        }
+
+        // Train Car 1 (middle): ⚙ Settings — follows Car 0's exact path around the corner
+        let pos_settings = l_track_pos(-arc_len - step + anim_t * total_travel, x0, y0, curve_r);
+        if dock_icon_at(ui, "dock_settings", pos_settings, "⚙", 14.0, 1.0, "Settings") {
+            self.open_new_tab("aether://settings".to_string(), false, ctx);
+        }
+
+        // Train Car 2 (tail): + New Tab — follows Car 1's exact path around the corner
+        let pos_newtab =
+            l_track_pos(-arc_len - 2.0 * step + anim_t * total_travel, x0, y0, curve_r);
+        if dock_icon_at(
+            ui,
+            "dock_newtab",
+            pos_newtab,
+            "+",
+            16.0,
+            1.0,
+            "New Tab (Ctrl+T)",
+        ) {
+            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+        }
+
+        // Extra horizontal quick-dock icons fade in cleanly to the right once expanded
+        if anim_t > 0.45 {
+            let extra_a = ((anim_t - 0.45) / 0.55).clamp(0.0, 1.0);
+            let base_x = x0 + curve_r + 2.0 * step;
+            if dock_icon_at(
+                ui,
+                "dock_history",
+                Pos2::new(base_x + 33.0, y0),
+                "🕒",
+                13.0,
+                extra_a,
+                "History (Ctrl+H)",
+            ) {
+                self.open_new_tab("aether://history".to_string(), false, ctx);
+            }
+            if dock_icon_at(
+                ui,
+                "dock_bookmarks",
+                Pos2::new(base_x + 66.0, y0),
+                "★",
+                13.0,
+                extra_a,
+                "Bookmarks (Ctrl+B)",
+            ) {
+                self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
+            }
+            if dock_icon_at(
+                ui,
+                "dock_downloads",
+                Pos2::new(base_x + 99.0, y0),
+                "↓",
+                14.0,
+                extra_a,
+                "Downloads (Ctrl+J)",
+            ) {
+                self.open_new_tab("aether://downloads".to_string(), false, ctx);
+            }
+        }
 
         if let Some(ws_id) = switch_ws {
             self.switch_workspace(&ws_id, ctx);
@@ -4867,6 +4928,21 @@ impl eframe::App for AetherApp {
 
     fn on_exit(&mut self) {
         self.persist_session();
+    }
+}
+
+/// Computes a position along an L-shaped rounded-corner track ("train rail")
+/// turning smoothly from a vertical column at `x0` into a horizontal row at `y0`.
+fn l_track_pos(s: f32, x0: f32, y0: f32, r: f32) -> Pos2 {
+    let arc_len = std::f32::consts::FRAC_PI_2 * r;
+    if s < -arc_len {
+        Pos2::new(x0, (y0 - r) + (s + arc_len))
+    } else if s <= 0.0 {
+        let u = (s + arc_len) / arc_len;
+        let angle = u * std::f32::consts::FRAC_PI_2;
+        Pos2::new((x0 + r) - r * angle.cos(), (y0 - r) + r * angle.sin())
+    } else {
+        Pos2::new((x0 + r) + s, y0)
     }
 }
 

@@ -172,3 +172,15 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
 - **Where:** `Cargo.toml`, `crates/browser-app/src/main.rs`, `crates/browser-ai/src/lib.rs`, `installer/aether.iss`, `installer/Install-Aether.ps1`, `dist/Aether-0.4.1-win64.zip`.
 - **Why:** Provide Chrome/Arc-grade instant URL prediction from browsing history/bookmarks, ensure keyboard-driven suggestion selection always searches or opens the exact highlighted item, and maintain clean semantic versioning with full release history.
 - **Verification:** `cargo test --workspace` (12/12 unit tests passing, 0 warnings), `cargo build --release -p browser-app` (47.79s), live app `/health` confirmed `{"browser":"Aether","mcp_endpoint":"/mcp","status":"ok","version":"0.4.1"}`.
+
+---
+
+## 2026-12-17 — v0.4.2: Locked-Height Tab Animations, Train-Track Bottom Dock & Pro GitHub README
+
+- **What:**
+  1. **Unified Locked-Height Tab Sidebar:** Merged the collapsed 52px rail and expanded 234px overlay into a single continuous `render_unified_sidebar()` widget tree driven by cubic-eased `anim_t` (`240ms`). Removed the `TABS` / `Sleep` header row and locked every tab tile to an identical `34px` height, `5px` spacing, and fixed favicon X/Y anchor (`x = +26px`) so hovering the left bar stretches tab cards cleanly rightward with zero vertical shift.
+  2. **L-Curve "Train Track" Bottom Dock Animation:** Added `l_track_pos(s, x0, y0, r)` parameterizing a smooth vertical-to-horizontal 90° quarter-circle path (`r = 14px`). The 3 bottom rail icons (`+`, `⚙`, `👤`) glide sequentially along the exact same curved track from a vertical stack into a horizontal bottom dock (`+` → `⚙` → `👤`) while History (`🕒`), Bookmarks (`★`), Downloads (`↓`), and the Workspaces strip fade in alongside.
+  3. **Professional GitHub README & Logo:** Redesigned `README.md` with the centered `assets/aether.png` logo, status badges, structured feature matrix, 10-crate architecture table, keyboard shortcuts table, and MCP integration guide.
+  4. **Versioned Release (`v0.4.2`):** Bumped `Cargo.toml`, `installer/aether.iss`, and `installer/Install-Aether.ps1` to `0.4.2` and packaged `dist/Aether-0.4.2-win64.zip` while preserving `0.3.0`, `0.4.0`, and `0.4.1`.
+- **Where:** `crates/browser-app/src/main.rs`, `README.md`, `Cargo.toml`, `installer/aether.iss`, `installer/Install-Aether.ps1`, `dist/Aether-0.4.2-win64.zip`.
+- **Why:** Eliminate vertical tab jump on sidebar hover, give the bottom dock a fluid sequential L-curve railway transition, and present the GitHub repository professionally with the official logo.

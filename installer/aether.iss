@@ -4,13 +4,13 @@
 [Setup]
 AppId={{A7E4B210-9F53-4C1B-8D61-AETHER030001}
 AppName=Aether Browser
-AppVersion=0.4.1
+AppVersion=0.4.2
 AppPublisher=Aether Contributors
 DefaultDirName={localappdata}\Aether
 DefaultGroupName=Aether Browser
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=Aether-Setup-0.4.1
+OutputBaseFilename=Aether-Setup-0.4.2
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
