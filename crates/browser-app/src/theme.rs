@@ -147,12 +147,31 @@ pub fn apply_theme(ctx: &egui::Context, preset: ThemePreset) {
     };
     visuals.panel_fill = p.shell_bg;
     visuals.window_fill = p.surface;
-    visuals.extreme_bg_color = p.surface;
+    visuals.extreme_bg_color = p.sidebar_bg;
     visuals.selection.bg_fill = p.accent;
+    // Choose high-contrast foreground text for selected pills/labels based on accent luminance
+    let accent_luma =
+        0.299 * p.accent.r() as f32 + 0.587 * p.accent.g() as f32 + 0.114 * p.accent.b() as f32;
+    let sel_fg = if accent_luma > 150.0 {
+        Color32::from_rgb(12, 12, 15)
+    } else {
+        Color32::WHITE
+    };
+    visuals.selection.stroke = Stroke::new(1.0_f32, sel_fg);
     visuals.widgets.noninteractive.bg_fill = p.surface;
-    visuals.widgets.inactive.bg_fill = p.surface;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.inactive.bg_fill = p.sidebar_bg;
+    visuals.widgets.inactive.weak_bg_fill = p.sidebar_bg;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.2_f32, p.text);
     visuals.widgets.hovered.bg_fill = p.surface_hover;
+    visuals.widgets.hovered.weak_bg_fill = p.surface_hover;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.text_muted);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, p.text);
     visuals.widgets.active.bg_fill = p.surface_active;
+    visuals.widgets.active.weak_bg_fill = p.surface_active;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, p.text);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);

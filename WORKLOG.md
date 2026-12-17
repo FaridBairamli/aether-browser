@@ -253,3 +253,14 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   3. **Milestone Release (`v0.5.0`):** Bumped workspace, installer, and README versions to `0.5.0` and packaged `dist/Aether-0.5.0-win64.zip` while preserving `0.3.0`–`0.4.6`.
 - **Where:** `crates/browser-storage/src/lib.rs`, `crates/browser-app/src/main.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
 - **Why:** Deliver a clean, categorized, professional browser settings experience covering every standard preference users expect in a desktop browser.
+
+---
+
+## 2026-12-17 — v0.5.1: High-Contrast Selection Text & Visible Widget Borders Fix
+
+- **What:**
+  1. **Luminance-Aware Selection Contrast (`theme.rs`):** Set `visuals.selection.stroke` dynamically from `p.accent` luminance (`#0C0C0F` near-black on bright accents like Carbon White/Catppuccin/Nord; pure white on dark accents), fixing low-contrast white-on-white text in selected `selectable_value` pills across Settings and internal pages.
+  2. **Visible Input & Checkbox Borders (`theme.rs`):** Set `visuals.extreme_bg_color = p.sidebar_bg` and crisp `1px` `p.border` strokes on inactive/hovered/active widgets so checkboxes, sliders, and text inputs stand out cleanly against `p.surface` cards.
+  3. **Versioned Release (`v0.5.1`):** Bumped workspace, installer, and README versions to `0.5.1` and packaged `dist/Aether-0.5.1-win64.zip` while preserving `0.3.0`–`0.5.0`.
+- **Where:** `crates/browser-app/src/theme.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
+- **Why:** Selected option pills in `aether://settings` rendered pale cyan text on a white accent fill, and unchecked checkboxes blended into the card background.
