@@ -60,6 +60,12 @@ fn load_window_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    // Universal MCP stdio bridge mode for Claude Code, Codex CLI, Cursor, Claude Desktop, Windsurf, etc.
+    if std::env::args().any(|a| a == "--mcp-stdio") {
+        browser_ai::run_mcp_stdio_bridge(47777);
+        return Ok(());
+    }
+
     env_logger::init();
 
     #[cfg(target_os = "windows")]
@@ -355,6 +361,9 @@ struct AetherApp {
     tab_context_menu: Option<(usize, Pos2)>,
     hovered_link: Option<String>,
     show_site_popover: bool,
+    show_extensions_popover: bool,
+    show_mcp_popover: bool,
+    extensions_bar_rect: Rect,
     show_command_palette: bool,
     palette_query: String,
     palette_selected: usize,
@@ -454,6 +463,9 @@ impl AetherApp {
             tab_context_menu: None,
             hovered_link: None,
             show_site_popover: false,
+            show_extensions_popover: false,
+            show_mcp_popover: false,
+            extensions_bar_rect: Rect::NOTHING,
             show_command_palette: false,
             palette_query: String::new(),
             palette_selected: 0,
@@ -2132,23 +2144,122 @@ if ($h -ne [IntPtr]::Zero) {{
                                             });
                                     }
 
-                                    // Emerald ● MCP live dot
+                                    // Clickable Emerald ● MCP live badge -> Universal MCP Connect Popover
                                     if self.mcp_handle.running {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 3.0;
-                                            ui.label(RichText::new("●").size(8.5).color(p.success));
-                                            ui.label(RichText::new("MCP").size(11.0).color(p.text_muted));
-                                        })
-                                        .response
-                                        .on_hover_text(format!(
-                                            "Antigravity MCP active at http://127.0.0.1:{}/mcp",
-                                            self.mcp_handle.port
-                                        ));
+                                        let mcp_resp = ui
+                                            .horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 3.0;
+                                                ui.label(RichText::new("●").size(8.5).color(p.success));
+                                                ui.label(RichText::new("MCP").size(11.0).color(if self.show_mcp_popover { p.text } else { p.text_muted }));
+                                            })
+                                            .response
+                                            .interact(Sense::click());
+                                        if mcp_resp.hovered() {
+                                            ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        if mcp_resp
+                                            .on_hover_text(format!(
+                                                "Universal MCP active (Claude Code, Codex, Cursor, Antigravity) — Click for setup"
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.show_mcp_popover = !self.show_mcp_popover;
+                                            if self.show_mcp_popover {
+                                                self.show_extensions_popover = false;
+                                                self.show_site_popover = false;
+                                            }
+                                        }
                                     }
                                 });
                             });
                         });
                     self.address_bar_rect = pill_resp.response.rect;
+
+                    // Extensions Bar directly to the right of the search bar
+                    let ext_bar_resp = Frame::new()
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(5, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let mut toggle_ext_id: Option<String> = None;
+                                let ext_colors = [
+                                    Color32::from_rgb(99, 102, 241),
+                                    Color32::from_rgb(16, 185, 129),
+                                    Color32::from_rgb(245, 158, 11),
+                                    Color32::from_rgb(236, 72, 153),
+                                    Color32::from_rgb(14, 165, 233),
+                                ];
+                                for (idx, ext) in self
+                                    .plugin_host
+                                    .plugins
+                                    .iter()
+                                    .filter(|pl| pl.enabled)
+                                    .take(5)
+                                    .enumerate()
+                                {
+                                    let (rect, resp) =
+                                        ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+                                    let badge_col = ext_colors[idx % ext_colors.len()];
+                                    let bg = if resp.hovered() {
+                                        p.surface_hover
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(
+                                            badge_col.r(),
+                                            badge_col.g(),
+                                            badge_col.b(),
+                                            42,
+                                        )
+                                    };
+                                    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+                                    let initial = ext
+                                        .name
+                                        .chars()
+                                        .next()
+                                        .unwrap_or('E')
+                                        .to_ascii_uppercase()
+                                        .to_string();
+                                    ui.painter().text(
+                                        rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        initial,
+                                        FontId::proportional(11.0),
+                                        badge_col,
+                                    );
+                                    if resp.hovered() {
+                                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if resp
+                                        .on_hover_text(format!(
+                                            "{} (v{})\n{}\nClick to disable",
+                                            ext.name, ext.version, ext.description
+                                        ))
+                                        .clicked()
+                                    {
+                                        toggle_ext_id = Some(ext.id.clone());
+                                    }
+                                }
+                                if let Some(id) = toggle_ext_id {
+                                    self.plugin_host.toggle_plugin(&id);
+                                    self.show_toast("Toggled extension");
+                                }
+
+                                // Pure-vector Extensions menu button
+                                if extensions_bar_btn(ui, p, self.show_extensions_popover)
+                                    .on_hover_text("Extensions & User Scripts")
+                                    .clicked()
+                                {
+                                    self.show_extensions_popover = !self.show_extensions_popover;
+                                    if self.show_extensions_popover {
+                                        self.show_mcp_popover = false;
+                                        self.show_site_popover = false;
+                                    }
+                                }
+                            });
+                        });
+                    self.extensions_bar_rect = ext_bar_resp.response.rect;
 
                     // Far-right minimalist vector Windows controls + draggable right spacer
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3733,6 +3844,221 @@ if ($h -ne [IntPtr]::Zero) {{
         }
     }
 
+    fn render_extensions_popover(&mut self, ctx: &egui::Context) {
+        if !self.show_extensions_popover {
+            return;
+        }
+        let p = self.palette();
+        let screen = ctx.screen_rect();
+        let anchor_x = if self.extensions_bar_rect != Rect::NOTHING {
+            (self.extensions_bar_rect.max.x - 300.0).clamp(16.0, screen.width() - 316.0)
+        } else {
+            (screen.width() - 320.0).max(16.0)
+        };
+        let mut close_pop = false;
+        let mut open_manager = false;
+        let mut toggle_id: Option<String> = None;
+
+        egui::Area::new(egui::Id::new("aether_extensions_popover"))
+            .fixed_pos(Pos2::new(anchor_x, 48.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(292.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Extensions").strong().size(13.5).color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new("×").size(14.0).color(p.text_muted),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .clicked()
+                                {
+                                    close_pop = true;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+
+                        if self.plugin_host.plugins.is_empty() {
+                            ui.label(
+                                RichText::new("No extensions installed yet.")
+                                    .size(12.0)
+                                    .color(p.text_muted),
+                            );
+                        } else {
+                            for pl in &self.plugin_host.plugins {
+                                Frame::new()
+                                    .fill(p.sidebar_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(&pl.name)
+                                                        .strong()
+                                                        .size(12.5)
+                                                        .color(p.text),
+                                                );
+                                                ui.label(
+                                                    RichText::new(truncate(&pl.description, 36))
+                                                        .size(10.5)
+                                                        .color(p.text_muted),
+                                                );
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let lbl = if pl.enabled { "On" } else { "Off" };
+                                                if pill_chip(ui, lbl, p, pl.enabled).clicked() {
+                                                    toggle_id = Some(pl.id.clone());
+                                                }
+                                            });
+                                        });
+                                    });
+                                ui.add_space(5.0);
+                            }
+                        }
+
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        if pill_chip(ui, "Manage Extensions & User Scripts →", p, true).clicked() {
+                            open_manager = true;
+                            close_pop = true;
+                        }
+                    });
+            });
+
+        if let Some(id) = toggle_id {
+            self.plugin_host.toggle_plugin(&id);
+        }
+        if open_manager {
+            self.open_new_tab("aether://plugins".to_string(), false, ctx);
+        }
+        if close_pop || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.show_extensions_popover = false;
+        }
+    }
+
+    fn render_mcp_popover(&mut self, ctx: &egui::Context) {
+        if !self.show_mcp_popover {
+            return;
+        }
+        let p = self.palette();
+        let screen = ctx.screen_rect();
+        let anchor_x = if self.address_bar_rect != Rect::NOTHING {
+            (self.address_bar_rect.max.x - 370.0).clamp(16.0, screen.width() - 386.0)
+        } else {
+            (screen.width() - 390.0).max(16.0)
+        };
+        let port = self.mcp_handle.port;
+        let exe_path = std::env::current_exe()
+            .map(|pb| pb.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "aether.exe".to_string());
+        let claude_cmd = format!("claude mcp add --transport http aether http://127.0.0.1:{port}/mcp");
+        let codex_cmd = format!("codex mcp add aether -- \"{exe_path}\" --mcp-stdio");
+        let json_cfg = format!(
+            "{{\n  \"mcpServers\": {{\n    \"aether\": {{\n      \"command\": \"{}\",\n      \"args\": [\"--mcp-stdio\"]\n    }}\n  }}\n}}",
+            exe_path.replace('\\', "\\\\")
+        );
+
+        let mut close_pop = false;
+        let mut copied_toast: Option<String> = None;
+
+        egui::Area::new(egui::Id::new("aether_mcp_popover"))
+            .fixed_pos(Pos2::new(anchor_x, 48.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(362.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("●").size(10.0).color(p.success));
+                            ui.label(
+                                RichText::new("Universal MCP Server")
+                                    .strong()
+                                    .size(13.5)
+                                    .color(p.text),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new("×").size(14.0).color(p.text_muted),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .clicked()
+                                {
+                                    close_pop = true;
+                                }
+                            });
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "Connect Claude Code, Codex, Cursor, Windsurf, Claude Desktop & Antigravity\nHTTP: http://127.0.0.1:{port}/mcp  •  Stdio: aether.exe --mcp-stdio"
+                            ))
+                            .size(11.0)
+                            .color(p.text_muted),
+                        );
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+
+                        for (title, snippet) in [
+                            ("Claude Code (HTTP)", claude_cmd.as_str()),
+                            ("OpenAI Codex CLI (Stdio)", codex_cmd.as_str()),
+                            ("Cursor / Claude Desktop / Windsurf JSON", json_cfg.as_str()),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(title).strong().size(11.5).color(p.text));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if pill_chip(ui, "Copy", p, false).clicked() {
+                                        ctx.copy_text(snippet.to_string());
+                                        copied_toast = Some(format!("Copied {title} command"));
+                                    }
+                                });
+                            });
+                            Frame::new()
+                                .fill(p.sidebar_bg)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(8, 5))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(snippet)
+                                            .font(FontId::monospace(10.0))
+                                            .color(p.text_muted),
+                                    );
+                                });
+                            ui.add_space(6.0);
+                        }
+                    });
+            });
+
+        if let Some(msg) = copied_toast {
+            self.show_toast(msg);
+        }
+        if close_pop || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.show_mcp_popover = false;
+        }
+    }
+
     fn render_command_palette(&mut self, ctx: &egui::Context) {
         if !self.show_command_palette {
             return;
@@ -4879,12 +5205,17 @@ impl eframe::App for AetherApp {
         self.render_suggestions_dropdown(ctx);
         self.render_tab_context_menu(ctx);
         self.render_site_popover(ctx);
+        self.render_extensions_popover(ctx);
+        self.render_mcp_popover(ctx);
         self.render_command_palette(ctx);
         self.render_toast(ctx);
 
         // Sync native WebView2 child surface with active viewport (hiding whenever an overlay is open)
-        let overlay_open =
-            self.show_command_palette || self.show_site_popover || self.show_suggestions;
+        let overlay_open = self.show_command_palette
+            || self.show_site_popover
+            || self.show_extensions_popover
+            || self.show_mcp_popover
+            || self.show_suggestions;
         let active_tab = &self.tabs[self.active_tab];
         if active_tab.use_webview2
             && !active_tab.reader_mode
@@ -4929,6 +5260,37 @@ impl eframe::App for AetherApp {
     fn on_exit(&mut self) {
         self.persist_session();
     }
+}
+
+/// Pure-vector Extensions icon (4-quadrant puzzle/module grid, zero missing-glyph boxes).
+fn extensions_bar_btn(ui: &mut egui::Ui, p: Palette, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+    if active {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), p.surface_active);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), p.surface_hover);
+    }
+    let col = if active || resp.hovered() {
+        p.text
+    } else {
+        p.text_muted
+    };
+    let c = rect.center();
+    let s = 4.2_f32;
+    let gap = 1.4_f32;
+    // 3 solid squares + 1 slightly offset accent square (classic extensions/modules silhouette)
+    let r1 = Rect::from_min_size(Pos2::new(c.x - gap - s, c.y - gap - s), Vec2::splat(s));
+    let r2 = Rect::from_min_size(Pos2::new(c.x + gap, c.y - gap - s - 0.8), Vec2::splat(s));
+    let r3 = Rect::from_min_size(Pos2::new(c.x - gap - s, c.y + gap), Vec2::splat(s));
+    let r4 = Rect::from_min_size(Pos2::new(c.x + gap, c.y + gap), Vec2::splat(s));
+    for r in [r1, r3, r4] {
+        ui.painter().rect_filled(r, CornerRadius::same(1), col);
+    }
+    ui.painter().rect_stroke(r2, CornerRadius::same(1), Stroke::new(1.2_f32, col), StrokeKind::Inside);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
 }
 
 /// Computes a position along an L-shaped rounded-corner track ("train rail")

@@ -184,3 +184,15 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   4. **Versioned Release (`v0.4.2`):** Bumped `Cargo.toml`, `installer/aether.iss`, and `installer/Install-Aether.ps1` to `0.4.2` and packaged `dist/Aether-0.4.2-win64.zip` while preserving `0.3.0`, `0.4.0`, and `0.4.1`.
 - **Where:** `crates/browser-app/src/main.rs`, `README.md`, `Cargo.toml`, `installer/aether.iss`, `installer/Install-Aether.ps1`, `dist/Aether-0.4.2-win64.zip`.
 - **Why:** Eliminate vertical tab jump on sidebar hover, give the bottom dock a fluid sequential L-curve railway transition, and present the GitHub repository professionally with the official logo.
+
+---
+
+## 2026-12-17 — v0.4.3: Universal MCP (Claude Code, Codex, Cursor, etc.) & Extensions Bar
+
+- **What:**
+  1. **Universal MCP Server (Streamable HTTP + Stdio Bridge):** Upgraded `crates/browser-ai/src/lib.rs` with full MCP spec compliance (`OPTIONS /mcp` CORS preflight, `GET /mcp` discovery, `Mcp-Session-Id` header, dynamic `protocolVersion` negotiation, silent `202 Accepted` handling for `notifications/*`, plus `ping`, `resources/list`, and `prompts/list`). Added `run_mcp_stdio_bridge(47777)` and wired `aether.exe --mcp-stdio` in `crates/browser-app/src/main.rs` so Claude Code, OpenAI Codex CLI, Cursor, Windsurf, Claude Desktop, Gemini CLI, and Antigravity can all connect over HTTP or stdio.
+  2. **In-App Universal MCP Setup Popover:** Made the green `● MCP` badge inside the address bar clickable, opening a popover with 1-click Copy buttons for Claude Code, Codex CLI, and Cursor/Claude Desktop JSON configs.
+  3. **Extensions Bar (Right of Search Bar):** Added a sleek Extensions Bar directly to the right of the omnibox pill showing compact colored badges for active extensions (click to toggle) plus a pure-vector Extensions menu button opening a live toggle popover + direct link to `aether://plugins`.
+  4. **Docs & Release (`v0.4.3`):** Updated `README.md` with Universal MCP setup commands, bumped versions to `0.4.3`, and packaged `dist/Aether-0.4.3-win64.zip` while preserving `0.3.0`, `0.4.0`, `0.4.1`, and `0.4.2`.
+- **Where:** `crates/browser-ai/src/lib.rs`, `crates/browser-app/src/main.rs`, `README.md`, `Cargo.toml`, `installer/aether.iss`, `installer/Install-Aether.ps1`, `dist/Aether-0.4.3-win64.zip`.
+- **Why:** Let users connect any MCP-capable AI coding agent (Claude Code, Codex, Cursor, etc.) to Aether seamlessly and provide fast 1-click access to extensions right beside the search bar.

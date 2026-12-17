@@ -7,7 +7,7 @@
 **A fast, stealth-mode desktop web browser for Windows written in Rust.**  
 *Custom pure-Rust web engine • WebView2 Dual-Mode • Built-in Gemini AI • Native Antigravity MCP Server*
 
-[![Version](https://img.shields.io/badge/release-v0.4.2-0C0C0F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FaridBairamli/aether-browser/releases/latest)
+[![Version](https://img.shields.io/badge/release-v0.4.3-0C0C0F?style=for-the-badge&logo=github&logoColor=white)](https://github.com/FaridBairamli/aether-browser/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-100%25-B7410E?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Windows-11%20%7C%2010%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FaridBairamli/aether-browser/releases)
 [![MCP](https://img.shields.io/badge/Antigravity-MCP%20Ready-22C55E?style=for-the-badge)](https://github.com/FaridBairamli/aether-browser#antigravity-mcp-integration)
@@ -80,13 +80,34 @@ Aether is organized as a clean **10-crate Cargo workspace**:
 
 ---
 
-## Antigravity MCP Integration
+## Universal MCP Integration (Claude Code, Codex, Cursor, Antigravity & More)
 
-While Aether is running, its local control server listens on `http://127.0.0.1:47777`:
+Aether exposes a **standard Model Context Protocol (MCP)** server over both **Streamable HTTP** (`http://127.0.0.1:47777/mcp`) and **Stdio** (`aether.exe --mcp-stdio`), so any AI coding agent or desktop assistant can control your browser.
 
-- **Health Check:** `GET http://127.0.0.1:47777/health`
-- **MCP JSON-RPC 2.0 Endpoint:** `POST http://127.0.0.1:47777/mcp`
-- **Exposed Tools:** `aether_list_tabs`, `aether_open_tab`, `aether_navigate`, `aether_get_page_content`, `aether_get_page_links`, `aether_eval_js`, `aether_close_tab`
+- **Tools Exposed:** `aether_list_tabs`, `aether_open_tab`, `aether_navigate`, `aether_get_page_content`, `aether_get_page_links`, `aether_eval_js`, `aether_close_tab`
+- **In-App Quick Setup:** Click the green **`● MCP`** badge inside Aether's address bar for 1-click copyable configs.
+
+### Claude Code
+```powershell
+claude mcp add --transport http aether http://127.0.0.1:47777/mcp
+```
+
+### OpenAI Codex CLI
+```powershell
+codex mcp add aether -- "C:\Users\<You>\AppData\Local\Aether\aether.exe" --mcp-stdio
+```
+
+### Cursor / Windsurf / Claude Desktop / Antigravity (`mcpServers` JSON)
+```json
+{
+  "mcpServers": {
+    "aether": {
+      "command": "C:\\Users\\<You>\\AppData\\Local\\Aether\\aether.exe",
+      "args": ["--mcp-stdio"]
+    }
+  }
+}
+```
 
 ---
 

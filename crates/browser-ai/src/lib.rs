@@ -300,107 +300,168 @@ fn handle_connection(
             wake_ui();
             ("200 OK", json!({ "ok": true }))
         }
+        ("OPTIONS", "/mcp") => {
+            let http_resp = "HTTP/1.1 204 No Content\r\n\
+                Access-Control-Allow-Origin: *\r\n\
+                Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+                Access-Control-Allow-Headers: Content-Type, Mcp-Session-Id, Authorization\r\n\
+                Content-Length: 0\r\n\
+                Connection: close\r\n\r\n";
+            let _ = stream.write_all(http_resp.as_bytes());
+            return;
+        }
+        ("GET", "/mcp") => (
+            "200 OK",
+            json!({
+                "name": "aether-browser",
+                "version": env!("CARGO_PKG_VERSION"),
+                "transport": ["streamable-http", "stdio"],
+                "endpoint": "/mcp",
+                "status": "ready"
+            }),
+        ),
         ("POST", "/mcp") => {
-            let rpc_resp = handle_mcp_jsonrpc(body, &snapshot, &cmd_tx, &*wake_ui);
-            ("200 OK", rpc_resp)
+            match handle_mcp_jsonrpc_opt(body, &snapshot, &cmd_tx, &*wake_ui) {
+                Some(rpc_resp) => ("200 OK", rpc_resp),
+                None => {
+                    let http_resp = "HTTP/1.1 202 Accepted\r\n\
+                        Access-Control-Allow-Origin: *\r\n\
+                        Content-Length: 0\r\n\
+                        Connection: close\r\n\r\n";
+                    let _ = stream.write_all(http_resp.as_bytes());
+                    return;
+                }
+            }
         }
         _ => ("404 Not Found", json!({ "error": "unknown endpoint" })),
     };
 
     let payload = serde_json::to_string(&response_json).unwrap_or_else(|_| "{}".to_string());
     let http_resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Mcp-Session-Id, Authorization\r\nMcp-Session-Id: aether-local-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
     );
     let _ = stream.write_all(http_resp.as_bytes());
 }
 
-pub fn handle_mcp_jsonrpc(
+pub fn mcp_tools_list() -> Value {
+    json!([
+        {
+            "name": "aether_list_tabs",
+            "description": "List all open tabs in Aether Browser",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "aether_open_tab",
+            "description": "Open a new tab at the given URL in Aether Browser",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "url": { "type": "string" } },
+                "required": ["url"]
+            }
+        },
+        {
+            "name": "aether_navigate",
+            "description": "Navigate the active tab in Aether Browser to a URL or search query",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "url": { "type": "string" } },
+                "required": ["url"]
+            }
+        },
+        {
+            "name": "aether_get_page_content",
+            "description": "Read the active tab's URL, title, and extracted text content",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "aether_get_page_links",
+            "description": "List clickable links on the active page",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "aether_eval_js",
+            "description": "Execute JavaScript in the active tab via Aether's JS runtime",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "code": { "type": "string" } },
+                "required": ["code"]
+            }
+        },
+        {
+            "name": "aether_close_tab",
+            "description": "Close a tab by ID (or the active tab if omitted)",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "tab_id": { "type": "integer" } }
+            }
+        }
+    ])
+}
+
+/// Handles a JSON-RPC 2.0 MCP request; returns `None` for notifications (no response required).
+pub fn handle_mcp_jsonrpc_opt(
     body: &str,
     snapshot: &Arc<Mutex<BrowserSnapshot>>,
     cmd_tx: &Sender<RemoteCommand>,
     wake_ui: &(dyn Fn() + Send + Sync),
-) -> Value {
+) -> Option<Value> {
     let req: Value = match serde_json::from_str(body) {
         Ok(v) => v,
         Err(e) => {
-            return json!({
+            return Some(json!({
                 "jsonrpc": "2.0",
                 "id": Value::Null,
                 "error": { "code": -32700, "message": format!("Parse error: {e}") }
-            });
+            }));
         }
     };
 
-    let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req["method"].as_str().unwrap_or("");
+    let has_id = req.get("id").is_some() && !req["id"].is_null();
 
-    match method {
-        "initialize" => json!({
+    // JSON-RPC notifications (e.g. notifications/initialized from Claude Code / Codex / Cursor)
+    if method.starts_with("notifications/") || !has_id {
+        return None;
+    }
+
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+
+    let resp = match method {
+        "initialize" => {
+            let client_proto = req["params"]["protocolVersion"]
+                .as_str()
+                .unwrap_or("2024-11-05");
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": client_proto,
+                    "serverInfo": { "name": "aether-browser", "version": env!("CARGO_PKG_VERSION") },
+                    "capabilities": { "tools": {} }
+                }
+            })
+        }
+        "ping" => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "serverInfo": { "name": "aether-browser", "version": env!("CARGO_PKG_VERSION") },
-                "capabilities": { "tools": {} }
-            }
+            "result": {}
+        }),
+        "resources/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "resources": [] }
+        }),
+        "prompts/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "prompts": [] }
         }),
         "tools/list" => json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": {
-                "tools": [
-                    {
-                        "name": "aether_list_tabs",
-                        "description": "List all open tabs in Aether Browser",
-                        "inputSchema": { "type": "object", "properties": {} }
-                    },
-                    {
-                        "name": "aether_open_tab",
-                        "description": "Open a new tab at the given URL in Aether Browser",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": { "url": { "type": "string" } },
-                            "required": ["url"]
-                        }
-                    },
-                    {
-                        "name": "aether_navigate",
-                        "description": "Navigate the active tab in Aether Browser to a URL or search query",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": { "url": { "type": "string" } },
-                            "required": ["url"]
-                        }
-                    },
-                    {
-                        "name": "aether_get_page_content",
-                        "description": "Read the active tab's URL, title, and extracted text content",
-                        "inputSchema": { "type": "object", "properties": {} }
-                    },
-                    {
-                        "name": "aether_get_page_links",
-                        "description": "List clickable links on the active page",
-                        "inputSchema": { "type": "object", "properties": {} }
-                    },
-                    {
-                        "name": "aether_eval_js",
-                        "description": "Execute JavaScript in the active tab via Aether's boa_engine runtime",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": { "code": { "type": "string" } },
-                            "required": ["code"]
-                        }
-                    },
-                    {
-                        "name": "aether_close_tab",
-                        "description": "Close a tab by ID (or the active tab if omitted)",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": { "tab_id": { "type": "integer" } }
-                        }
-                    }
-                ]
+                "tools": mcp_tools_list()
             }
         }),
         "tools/call" => {
@@ -461,6 +522,116 @@ pub fn handle_mcp_jsonrpc(
             "id": id,
             "result": {}
         }),
+    };
+
+    Some(resp)
+}
+
+pub fn handle_mcp_jsonrpc(
+    body: &str,
+    snapshot: &Arc<Mutex<BrowserSnapshot>>,
+    cmd_tx: &Sender<RemoteCommand>,
+    wake_ui: &(dyn Fn() + Send + Sync),
+) -> Value {
+    handle_mcp_jsonrpc_opt(body, snapshot, cmd_tx, wake_ui).unwrap_or_else(|| {
+        json!({ "jsonrpc": "2.0", "result": {} })
+    })
+}
+
+/// Runs a standard MCP stdio-to-HTTP bridge (`aether.exe --mcp-stdio`) so Claude Code,
+/// Claude Desktop, Codex CLI, Cursor, Windsurf, Gemini CLI, and any MCP client can
+/// connect directly over stdio.
+pub fn run_mcp_stdio_bridge(port: u16) {
+    use std::io::BufRead;
+
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok();
+    let endpoint = format!("http://127.0.0.1:{port}/mcp");
+
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                });
+                let _ = writeln!(stdout, "{err_resp}");
+                let _ = stdout.flush();
+                continue;
+            }
+        };
+
+        let method = req["method"].as_str().unwrap_or("");
+        let has_id = req.get("id").is_some() && !req["id"].is_null();
+        if method.starts_with("notifications/") || !has_id {
+            continue;
+        }
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+
+        // Try forwarding to the live Aether browser instance first
+        let forwarded = client.as_ref().and_then(|c| {
+            c.post(&endpoint)
+                .header("Content-Type", "application/json")
+                .body(trimmed.to_string())
+                .send()
+                .ok()
+                .and_then(|r| r.text().ok())
+                .filter(|t| !t.trim().is_empty())
+        });
+
+        let out_str = if let Some(resp_text) = forwarded {
+            resp_text
+        } else {
+            // Fallback so handshake & tool discovery succeed even before Aether GUI is launched
+            let fallback = match method {
+                "initialize" => {
+                    let client_proto = req["params"]["protocolVersion"]
+                        .as_str()
+                        .unwrap_or("2024-11-05");
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": client_proto,
+                            "serverInfo": { "name": "aether-browser", "version": env!("CARGO_PKG_VERSION") },
+                            "capabilities": { "tools": {} }
+                        }
+                    })
+                }
+                "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                "resources/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "resources": [] } }),
+                "prompts/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "prompts": [] } }),
+                "tools/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": mcp_tools_list() } }),
+                "tools/call" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "isError": true,
+                        "content": [{
+                            "type": "text",
+                            "text": format!("Aether Browser is not running on 127.0.0.1:{port}. Launch aether.exe first and retry.")
+                        }]
+                    }
+                }),
+                _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            };
+            fallback.to_string()
+        };
+
+        let _ = writeln!(stdout, "{out_str}");
+        let _ = stdout.flush();
     }
 }
 
