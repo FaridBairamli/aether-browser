@@ -30,14 +30,14 @@ use panels::{
     render_devtools_panel, render_reader_mode, render_right_drawer, AiMessage, DevToolsUiState,
     NetworkLogEntry, RightPanelAction, RightPanelState, RightPanelTab,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use theme::{
     apply_theme, domain_from_url, icon_button, icon_button_enabled, install_windows_fonts,
-    pill_chip, site_badge, truncate, window_control_btn, Palette,
+    pill_chip, site_badge, truncate, window_control_btn, Palette, WinControlKind,
 };
 use webview_host::{should_auto_webview, WebViewHost};
 
@@ -128,6 +128,10 @@ enum WorkerEvent {
     Suggestions {
         request_id: u64,
         items: Vec<String>,
+    },
+    FaviconLoaded {
+        domain: String,
+        image: ColorImage,
     },
     Toast(String),
 }
@@ -301,6 +305,8 @@ struct AetherApp {
     address_bar_rect: Rect,
     active_viewport_rect: Rect,
     webview_host: WebViewHost,
+    favicons: HashMap<String, TextureHandle>,
+    favicon_requested: HashSet<String>,
     suggestions: Vec<String>,
     last_suggest_query: String,
     last_typed_at: Option<Instant>,
@@ -389,6 +395,8 @@ impl AetherApp {
             address_bar_rect: Rect::NOTHING,
             active_viewport_rect: Rect::NOTHING,
             webview_host: WebViewHost::new(),
+            favicons: HashMap::new(),
+            favicon_requested: HashSet::new(),
             suggestions: Vec::new(),
             last_suggest_query: String::new(),
             last_typed_at: None,
@@ -1327,6 +1335,14 @@ if ($h -ne [IntPtr]::Zero) {{
                         self.selected_suggestion = None;
                     }
                 }
+                WorkerEvent::FaviconLoaded { domain, image } => {
+                    let handle = ctx.load_texture(
+                        format!("fav-{domain}"),
+                        image,
+                        TextureOptions::LINEAR,
+                    );
+                    self.favicons.insert(domain, handle);
+                }
                 WorkerEvent::Toast(msg) => self.show_toast(msg),
             }
         }
@@ -1630,6 +1646,45 @@ if ($h -ne [IntPtr]::Zero) {{
         }
     }
 
+    fn ensure_favicons(&mut self, ctx: &egui::Context) {
+        let mut to_fetch = Vec::new();
+        for tab in &self.tabs {
+            if tab.url.starts_with("aether://") {
+                continue;
+            }
+            let domain = domain_from_url(&tab.url);
+            if !domain.is_empty()
+                && !self.favicons.contains_key(&domain)
+                && !self.favicon_requested.contains(&domain)
+            {
+                self.favicon_requested.insert(domain.clone());
+                to_fetch.push(domain);
+            }
+        }
+        for domain in to_fetch {
+            let http = self.http.clone();
+            let tx = self.tx.clone();
+            let egui_ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let g_url = format!("https://www.google.com/s2/favicons?domain={domain}&sz=64");
+                let direct_url = format!("https://{domain}/favicon.ico");
+                let img = http
+                    .fetch_bytes(&g_url)
+                    .ok()
+                    .and_then(|(b, _)| decode_image_to_color_image(&b))
+                    .or_else(|| {
+                        http.fetch_bytes(&direct_url)
+                            .ok()
+                            .and_then(|(b, _)| decode_image_to_color_image(&b))
+                    });
+                if let Some(image) = img {
+                    let _ = tx.send(WorkerEvent::FaviconLoaded { domain, image });
+                    egui_ctx.request_repaint();
+                }
+            });
+        }
+    }
+
     fn render_stealth_top_bar(&mut self, ctx: &egui::Context) {
         let p = self.palette();
         let active_private = self.tabs.get(self.active_tab).map(|t| t.is_private).unwrap_or(false);
@@ -1651,18 +1706,6 @@ if ($h -ne [IntPtr]::Zero) {{
             )
             .show(ctx, |ui| {
                 let bar_rect = ui.max_rect();
-                let drag_resp = ui.interact(
-                    bar_rect,
-                    ui.id().with("titlebar_drag"),
-                    Sense::click_and_drag(),
-                );
-                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-                if drag_resp.double_clicked() {
-                    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
-                }
 
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -1695,7 +1738,17 @@ if ($h -ne [IntPtr]::Zero) {{
                     let left_used = ui.cursor().min.x - bar_rect.min.x;
                     let target_start = ((total_w - (pill_w + nav_block_w)) * 0.5).max(left_used + 12.0);
                     let spacer = (target_start - left_used).max(8.0);
-                    ui.add_space(spacer);
+
+                    // Draggable empty left spacer (never overlaps URL bar!)
+                    let (_, left_drag) =
+                        ui.allocate_exact_size(Vec2::new(spacer, 28.0), Sense::click_and_drag());
+                    if left_drag.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    if left_drag.double_clicked() {
+                        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                    }
 
                     // Minimalist < and > navigation chevrons
                     if icon_button_enabled(ui, "‹", 16.0, p, can_back, "Back (Alt+Left)").clicked() {
@@ -1753,7 +1806,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                 let input_w = (pill_w - right_chips_w).max(120.0);
 
                                 let resp = ui.add_sized(
-                                    Vec2::new(input_w, 22.0),
+                                    Vec2::new(input_w, 24.0),
                                     TextEdit::singleline(&mut self.address_input)
                                         .id(url_id)
                                         .frame(false)
@@ -1763,6 +1816,20 @@ if ($h -ne [IntPtr]::Zero) {{
                                 if self.focus_address_bar {
                                     resp.request_focus();
                                     self.focus_address_bar = false;
+                                }
+                                // Select entire URL on first click / focus (like Ctrl+A in Chrome/Arc)
+                                if resp.gained_focus() {
+                                    if let Some(mut state) = egui::TextEdit::load_state(ctx, url_id) {
+                                        let len = self.address_input.chars().count();
+                                        let ccursor = egui::text::CCursor::new(len);
+                                        state.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::two(
+                                                egui::text::CCursor::new(0),
+                                                ccursor,
+                                            ),
+                                        ));
+                                        state.store(ctx, url_id);
+                                    }
                                 }
                                 if resp.changed() {
                                     let q = self.address_input.trim().to_string();
@@ -1867,22 +1934,32 @@ if ($h -ne [IntPtr]::Zero) {{
                         });
                     self.address_bar_rect = pill_resp.response.rect;
 
-                    // Far-right minimalist Windows window controls
+                    // Far-right minimalist vector Windows controls + draggable right spacer
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
-                        if window_control_btn(ui, "✕", p, true).clicked() {
+                        if window_control_btn(ui, WinControlKind::Close, p).clicked() {
                             self.persist_session();
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
 
                         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                        if window_control_btn(ui, if is_max { "❐" } else { "□" }, p, false).clicked() {
+                        if window_control_btn(ui, WinControlKind::Maximize(is_max), p).clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                         }
 
-                        if window_control_btn(ui, "—", p, false).clicked() {
+                        if window_control_btn(ui, WinControlKind::Minimize, p).clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+
+                        let rem_w = ui.available_width().max(8.0);
+                        let (_, right_drag) =
+                            ui.allocate_exact_size(Vec2::new(rem_w, 28.0), Sense::click_and_drag());
+                        if right_drag.drag_started_by(egui::PointerButton::Primary) {
+                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        }
+                        if right_drag.double_clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                         }
                     });
                 });
@@ -2142,17 +2219,17 @@ if ($h -ne [IntPtr]::Zero) {{
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
 
-                        if window_control_btn(ui, "✕", p, true).clicked() {
+                        if window_control_btn(ui, WinControlKind::Close, p).clicked() {
                             self.persist_session();
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
 
                         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                        if window_control_btn(ui, if is_max { "❐" } else { "□" }, p, false).clicked() {
+                        if window_control_btn(ui, WinControlKind::Maximize(is_max), p).clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                         }
 
-                        if window_control_btn(ui, "—", p, false).clicked() {
+                        if window_control_btn(ui, WinControlKind::Minimize, p).clicked() {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
                     });
@@ -2496,15 +2573,41 @@ if ($h -ne [IntPtr]::Zero) {{
                                         );
                                         ui.painter().rect_filled(bar, CornerRadius::same(1), Color32::WHITE);
                                     }
-                                    let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                                    ui.painter().circle_filled(tile_rect.center(), 9.5, col);
-                                    ui.painter().text(
-                                        tile_rect.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        ch,
-                                        FontId::proportional(10.5),
-                                        Color32::WHITE,
-                                    );
+                                    let domain = domain_from_url(&tab.url);
+                                    if !tab.url.starts_with("aether://") {
+                                        if let Some(tex) = self.favicons.get(&domain) {
+                                            let img_rect = Rect::from_center_size(
+                                                tile_rect.center(),
+                                                Vec2::new(19.0, 19.0),
+                                            );
+                                            ui.painter().image(
+                                                tex.id(),
+                                                img_rect,
+                                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                                Color32::WHITE,
+                                            );
+                                        } else {
+                                            let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                                            ui.painter().circle_filled(tile_rect.center(), 9.5, col);
+                                            ui.painter().text(
+                                                tile_rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                ch,
+                                                FontId::proportional(10.5),
+                                                Color32::WHITE,
+                                            );
+                                        }
+                                    } else {
+                                        let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                                        ui.painter().circle_filled(tile_rect.center(), 9.5, col);
+                                        ui.painter().text(
+                                            tile_rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            ch,
+                                            FontId::proportional(10.5),
+                                            Color32::WHITE,
+                                        );
+                                    }
                                     if resp.hovered() {
                                         ctx.set_cursor_icon(CursorIcon::PointingHand);
                                     }
@@ -2748,16 +2851,40 @@ if ($h -ne [IntPtr]::Zero) {{
                             }
 
                             let badge_center = Pos2::new(row_rect.min.x + 20.0, row_rect.center().y);
-                            let (badge_char, badge_color) =
-                                site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                            ui.painter().circle_filled(badge_center, 9.5, badge_color);
-                            ui.painter().text(
-                                badge_center,
-                                egui::Align2::CENTER_CENTER,
-                                badge_char,
-                                FontId::proportional(10.5),
-                                Color32::WHITE,
-                            );
+                            let domain = domain_from_url(&tab.url);
+                            if !tab.url.starts_with("aether://") {
+                                if let Some(tex) = self.favicons.get(&domain) {
+                                    let img_rect = Rect::from_center_size(badge_center, Vec2::new(17.0, 17.0));
+                                    ui.painter().image(
+                                        tex.id(),
+                                        img_rect,
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                } else {
+                                    let (badge_char, badge_color) =
+                                        site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                                    ui.painter().circle_filled(badge_center, 9.5, badge_color);
+                                    ui.painter().text(
+                                        badge_center,
+                                        egui::Align2::CENTER_CENTER,
+                                        badge_char,
+                                        FontId::proportional(10.5),
+                                        Color32::WHITE,
+                                    );
+                                }
+                            } else {
+                                let (badge_char, badge_color) =
+                                    site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
+                                ui.painter().circle_filled(badge_center, 9.5, badge_color);
+                                ui.painter().text(
+                                    badge_center,
+                                    egui::Align2::CENTER_CENTER,
+                                    badge_char,
+                                    FontId::proportional(10.5),
+                                    Color32::WHITE,
+                                );
+                            }
 
                             let prefix = if tab.is_hibernated() { "💤 " } else { "" };
                             let title = truncate(&format!("{prefix}{}", tab.title), 19);
@@ -4275,6 +4402,7 @@ if ($h -ne [IntPtr]::Zero) {{
 impl eframe::App for AetherApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_worker_and_mcp(ctx);
+        self.ensure_favicons(ctx);
         self.handle_shortcuts(ctx);
         self.handle_frameless_resize(ctx);
         self.render_stealth_top_bar(ctx);

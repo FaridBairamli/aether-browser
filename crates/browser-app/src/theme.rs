@@ -236,12 +236,19 @@ pub fn icon_button_enabled(
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum WinControlKind {
+    Minimize,
+    Maximize(bool),
+    Close,
+}
+
 pub fn window_control_btn(
     ui: &mut egui::Ui,
-    symbol: &str,
+    kind: WinControlKind,
     p: Palette,
-    is_close: bool,
 ) -> egui::Response {
+    let is_close = matches!(kind, WinControlKind::Close);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(36.0, 28.0), Sense::click());
     if resp.hovered() {
         let bg = if is_close { p.danger } else { p.surface_hover };
@@ -255,13 +262,42 @@ pub fn window_control_btn(
     } else {
         p.text_muted
     };
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        symbol,
-        FontId::proportional(12.5),
-        fg,
-    );
+    let stroke = Stroke::new(1.25_f32, fg);
+    let c = rect.center();
+    match kind {
+        WinControlKind::Minimize => {
+            ui.painter().line_segment(
+                [Pos2::new(c.x - 5.0, c.y + 0.5), Pos2::new(c.x + 5.0, c.y + 0.5)],
+                stroke,
+            );
+        }
+        WinControlKind::Maximize(false) => {
+            let box_rect = Rect::from_center_size(c, Vec2::new(9.0, 9.0));
+            ui.painter()
+                .rect_stroke(box_rect, CornerRadius::same(1), stroke, StrokeKind::Inside);
+        }
+        WinControlKind::Maximize(true) => {
+            let back = Rect::from_center_size(Pos2::new(c.x + 1.5, c.y - 1.5), Vec2::new(7.5, 7.5));
+            let front = Rect::from_center_size(Pos2::new(c.x - 1.5, c.y + 1.5), Vec2::new(7.5, 7.5));
+            ui.painter()
+                .rect_stroke(back, CornerRadius::same(1), stroke, StrokeKind::Inside);
+            ui.painter()
+                .rect_filled(front, CornerRadius::same(1), if resp.hovered() { p.surface_hover } else { p.shell_bg });
+            ui.painter()
+                .rect_stroke(front, CornerRadius::same(1), stroke, StrokeKind::Inside);
+        }
+        WinControlKind::Close => {
+            let d = 4.5;
+            ui.painter().line_segment(
+                [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
+                stroke,
+            );
+        }
+    }
     resp
 }
 

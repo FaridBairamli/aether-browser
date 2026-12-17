@@ -126,3 +126,11 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   3. Redesigned the `52px` compact left rail with `34x34` rounded-square icon tiles, a razor-thin `2px` bright white active indicator bar, and stacked `+`, `⚙`, `👤` bottom icons (preserving hover-to-expand to `234px`).
 * **Where:** `crates/browser-app/src/theme.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
 * **Why:** User selected Nano Banana 3 mockup **3A (Stealth Single-Bar Carbon)**. Visually verified live on `https://github.com/FaridBairamli/aether-browser` (`PID 9704`, `1360x860`) and pushed to GitHub.
+
+### [2026-12-17 10:34] Vector Window Controls, Real Website Favicons & URL Bar Select-All Fix
+* **What:**
+  1. Replaced Unicode font glyphs in `window_control_btn` (`crates/browser-app/src/theme.rs`) with pure `egui::Painter` vector lines & rectangles (`WinControlKind::Minimize`, `Maximize(bool)`, `Close`), eliminating missing-glyph `□` boxes.
+  2. Added an async per-domain favicon fetcher & GPU texture cache (`favicons` + `ensure_favicons` in `crates/browser-app/src/main.rs`) fetching crisp 64px site favicons (`google.com/s2/favicons` with `/favicon.ico` fallback) and rendering real website logos in both the compact `52px` rail and expanded `234px` sidebar.
+  3. Removed the full-bar `titlebar_drag` overlay that was intercepting URL bar clicks, replaced it with non-overlapping left/right drag spacers, and added auto-select-all (`CCursorRange` `0..len`, like `Ctrl+A`) when clicking/focusing the URL bar.
+* **Where:** `crates/browser-app/src/theme.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
+* **Why:** User reported missing close/maximize glyphs, monogram letters instead of real site favicons, and intermittent URL bar clicks. Visually verified live (`PID 6384`, `1360x860`).
