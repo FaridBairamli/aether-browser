@@ -26,20 +26,20 @@ impl Palette {
     pub fn from_preset(preset: ThemePreset) -> Self {
         match preset {
             ThemePreset::AetherDark => Self {
-                shell_bg: Color32::from_rgb(12, 14, 20),
-                sidebar_bg: Color32::from_rgb(16, 19, 28),
-                surface: Color32::from_rgb(24, 29, 42),
-                surface_hover: Color32::from_rgb(33, 40, 58),
-                surface_active: Color32::from_rgb(38, 45, 68),
-                border: Color32::from_rgb(40, 47, 66),
-                accent: Color32::from_rgb(99, 102, 241),
-                accent_soft: Color32::from_rgba_unmultiplied(99, 102, 241, 38),
+                shell_bg: Color32::from_rgb(9, 9, 11),         // #09090B pitch-black carbon
+                sidebar_bg: Color32::from_rgb(12, 12, 15),     // #0C0C0F
+                surface: Color32::from_rgb(20, 20, 23),        // #141417 stealth omnibox / tiles
+                surface_hover: Color32::from_rgb(29, 29, 34),  // #1D1D22
+                surface_active: Color32::from_rgb(34, 34, 40), // #222228
+                border: Color32::from_rgb(39, 39, 42),         // #27272A crisp zinc hairline
+                accent: Color32::from_rgb(244, 244, 245),      // #F4F4F5 crisp monochrome highlight
+                accent_soft: Color32::from_rgba_unmultiplied(244, 244, 245, 22),
                 private_accent: Color32::from_rgb(168, 85, 247),
-                text: Color32::from_rgb(241, 245, 249),
-                text_muted: Color32::from_rgb(148, 163, 184),
+                text: Color32::from_rgb(244, 244, 245),        // #F4F4F5
+                text_muted: Color32::from_rgb(142, 142, 152),  // #8E8E98
                 danger: Color32::from_rgb(232, 17, 35),
-                success: Color32::from_rgb(52, 211, 153),
-                viewport_bg: Color32::from_rgb(15, 18, 26),
+                success: Color32::from_rgb(16, 185, 129),      // #10B981 emerald MCP dot
+                viewport_bg: Color32::from_rgb(13, 13, 16),    // #0D0D10
             },
             ThemePreset::AetherLight => Self {
                 shell_bg: Color32::from_rgb(236, 240, 247),
@@ -266,29 +266,36 @@ pub fn window_control_btn(
 }
 
 pub fn pill_chip(ui: &mut egui::Ui, label: &str, p: Palette, primary: bool) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        FontId::proportional(12.0),
-        if primary { Color32::WHITE } else { p.text },
-    );
-    let desired = Vec2::new(galley.size().x + 16.0, 26.0);
+    let fg = if primary {
+        if p.accent.r() > 200 && p.accent.g() > 200 && p.accent.b() > 200 {
+            Color32::from_rgb(9, 9, 11)
+        } else {
+            Color32::WHITE
+        }
+    } else {
+        p.text
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), FontId::proportional(11.5), fg);
+    let desired = Vec2::new(galley.size().x + 14.0, 22.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let bg = if primary {
         if resp.hovered() {
-            Color32::from_rgb(129, 140, 248)
+            Color32::from_rgb(220, 220, 226)
         } else {
             p.accent
         }
     } else if resp.hovered() {
         p.surface_hover
     } else {
-        p.surface
+        Color32::from_rgb(26, 26, 31)
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
     if !primary {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(7),
+            CornerRadius::same(6),
             Stroke::new(1.0_f32, p.border),
             StrokeKind::Inside,
         );

@@ -1630,6 +1630,327 @@ if ($h -ne [IntPtr]::Zero) {{
         }
     }
 
+    fn render_stealth_top_bar(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
+        let active_private = self.tabs.get(self.active_tab).map(|t| t.is_private).unwrap_or(false);
+        let active_url = self.tabs[self.active_tab].url.clone();
+        let active_wv2 = self.tabs[self.active_tab].use_webview2;
+        let active_ms = self.tabs[self.active_tab].last_load_ms;
+        let can_back = self.tabs[self.active_tab].can_go_back();
+        let can_fwd = self.tabs[self.active_tab].can_go_forward();
+
+        egui::TopBottomPanel::top("stealth_unified_bar")
+            .exact_height(44.0)
+            .frame(
+                Frame::new().fill(p.shell_bg).inner_margin(Margin {
+                    left: 12,
+                    right: 8,
+                    top: 6,
+                    bottom: 6,
+                }),
+            )
+            .show(ctx, |ui| {
+                let bar_rect = ui.max_rect();
+                let drag_resp = ui.interact(
+                    bar_rect,
+                    ui.id().with("titlebar_drag"),
+                    Sense::click_and_drag(),
+                );
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if drag_resp.double_clicked() {
+                    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                }
+
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    // Far-left crisp monochrome "Æ  Aether" monogram
+                    Frame::new()
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(5, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Æ")
+                                    .strong()
+                                    .size(12.0)
+                                    .color(if active_private { p.private_accent } else { p.text }),
+                            );
+                        });
+                    ui.label(
+                        RichText::new(if active_private { "Aether · Private" } else { "Aether" })
+                            .strong()
+                            .size(13.0)
+                            .color(p.text),
+                    );
+
+                    // Compute centered omnibox width (~56% of window width)
+                    let total_w = bar_rect.width();
+                    let pill_w = (total_w * 0.56).clamp(420.0, 780.0);
+                    let nav_block_w = 56.0;
+                    let left_used = ui.cursor().min.x - bar_rect.min.x;
+                    let target_start = ((total_w - (pill_w + nav_block_w)) * 0.5).max(left_used + 12.0);
+                    let spacer = (target_start - left_used).max(8.0);
+                    ui.add_space(spacer);
+
+                    // Minimalist < and > navigation chevrons
+                    if icon_button_enabled(ui, "‹", 16.0, p, can_back, "Back (Alt+Left)").clicked() {
+                        self.go_back(ctx);
+                    }
+                    if icon_button_enabled(ui, "›", 16.0, p, can_fwd, "Forward (Alt+Right)").clicked() {
+                        self.go_forward(ctx);
+                    }
+
+                    // Centered Stealth Carbon Omnibox Pill with inline MCP / ms / Engine / Gemini chips
+                    let url_id = ui.id().with("address_text_edit");
+                    let is_focused = ctx.memory(|m| m.has_focus(url_id));
+                    let pill_stroke = if is_focused {
+                        Stroke::new(1.2_f32, Color32::from_rgb(113, 113, 122))
+                    } else {
+                        Stroke::new(1.0_f32, p.border)
+                    };
+
+                    let engine_name = self.search_engine().name();
+                    let pill_resp = Frame::new()
+                        .fill(p.surface)
+                        .stroke(pill_stroke)
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.set_width(pill_w);
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+
+                                // Subtle security lock / site permissions trigger
+                                let lock_char = if active_url.starts_with("aether://") {
+                                    "◆"
+                                } else {
+                                    "🔒"
+                                };
+                                let lock_resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(lock_char).size(11.5).color(p.text_muted),
+                                    )
+                                    .sense(Sense::click()),
+                                );
+                                if lock_resp.hovered() {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if lock_resp
+                                    .on_hover_text("Site Permissions & Shield")
+                                    .clicked()
+                                    && !active_url.starts_with("aether://")
+                                {
+                                    self.show_site_popover = !self.show_site_popover;
+                                }
+
+                                // Reserve space on the right of the pill for inline telemetry & action chips
+                                let right_chips_w = 248.0;
+                                let input_w = (pill_w - right_chips_w).max(120.0);
+
+                                let resp = ui.add_sized(
+                                    Vec2::new(input_w, 22.0),
+                                    TextEdit::singleline(&mut self.address_input)
+                                        .id(url_id)
+                                        .frame(false)
+                                        .font(FontId::proportional(13.0))
+                                        .hint_text(format!("Search {engine_name} or enter URL…")),
+                                );
+                                if self.focus_address_bar {
+                                    resp.request_focus();
+                                    self.focus_address_bar = false;
+                                }
+                                if resp.changed() {
+                                    let q = self.address_input.trim().to_string();
+                                    if q.len() >= 2 && !q.starts_with("aether://") {
+                                        self.show_suggestions = true;
+                                        self.last_typed_at = Some(Instant::now());
+                                    } else {
+                                        self.show_suggestions = false;
+                                        self.suggestions.clear();
+                                    }
+                                }
+                                if resp.has_focus() {
+                                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                        self.show_suggestions = false;
+                                    }
+                                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) && !self.suggestions.is_empty() {
+                                        self.selected_suggestion = Some(match self.selected_suggestion {
+                                            Some(idx) => (idx + 1) % self.suggestions.len(),
+                                            None => 0,
+                                        });
+                                    }
+                                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) && !self.suggestions.is_empty() {
+                                        self.selected_suggestion = Some(match self.selected_suggestion {
+                                            Some(idx) => (idx + self.suggestions.len() - 1) % self.suggestions.len(),
+                                            None => self.suggestions.len() - 1,
+                                        });
+                                    }
+                                }
+                                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                    let query = if let Some(sel) = self.selected_suggestion {
+                                        self.suggestions
+                                            .get(sel)
+                                            .cloned()
+                                            .unwrap_or_else(|| self.address_input.clone())
+                                    } else {
+                                        self.address_input.clone()
+                                    };
+                                    self.show_suggestions = false;
+                                    self.selected_suggestion = None;
+                                    self.navigate_active(&query, ctx);
+                                }
+
+                                // Right-aligned inline micro-chips inside omnibox (exact 3A look)
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+
+                                    // ✦ Gemini chip
+                                    let gemini_open = self.right_panel.open
+                                        && self.right_panel.active_tab == RightPanelTab::Gemini;
+                                    if pill_chip(ui, "◆ Gemini", p, gemini_open)
+                                        .on_hover_text("Toggle Gemini AI, Notes & Vault Sidebar")
+                                        .clicked()
+                                    {
+                                        if gemini_open {
+                                            self.right_panel.open = false;
+                                        } else {
+                                            self.right_panel.open = true;
+                                            self.right_panel.active_tab = RightPanelTab::Gemini;
+                                        }
+                                    }
+
+                                    // Engine chip (WebView2 / Rust)
+                                    let mode_txt = if active_wv2 { "WebView2" } else { "Rust" };
+                                    if pill_chip(ui, mode_txt, p, false)
+                                        .on_hover_text("Click to switch active tab between WebView2 and Custom Rust Engine")
+                                        .clicked()
+                                    {
+                                        self.toggle_active_engine_mode(ctx);
+                                    }
+
+                                    // Load speed / RAM badge (e.g. 14ms)
+                                    if let Some(ms) = active_ms {
+                                        Frame::new()
+                                            .fill(Color32::from_rgb(24, 24, 28))
+                                            .stroke(Stroke::new(1.0_f32, p.border))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(5, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("{ms}ms"))
+                                                        .font(FontId::monospace(10.5))
+                                                        .color(p.text_muted),
+                                                );
+                                            });
+                                    }
+
+                                    // Emerald ● MCP live dot
+                                    if self.mcp_handle.running {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            ui.label(RichText::new("●").size(8.5).color(p.success));
+                                            ui.label(RichText::new("MCP").size(11.0).color(p.text_muted));
+                                        })
+                                        .response
+                                        .on_hover_text(format!(
+                                            "Antigravity MCP active at http://127.0.0.1:{}/mcp",
+                                            self.mcp_handle.port
+                                        ));
+                                    }
+                                });
+                            });
+                        });
+                    self.address_bar_rect = pill_resp.response.rect;
+
+                    // Far-right minimalist Windows window controls
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+
+                        if window_control_btn(ui, "✕", p, true).clicked() {
+                            self.persist_session();
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+
+                        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        if window_control_btn(ui, if is_max { "❐" } else { "□" }, p, false).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                        }
+
+                        if window_control_btn(ui, "—", p, false).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+                    });
+                });
+            });
+
+        // Secondary horizontal tab strip only when user explicitly chooses Top Tabs mode
+        if self.settings.tab_position == TabPosition::Top {
+            egui::TopBottomPanel::top("top_tab_strip_bar")
+                .exact_height(34.0)
+                .frame(Frame::new().fill(p.shell_bg).inner_margin(Margin::symmetric(12, 3)))
+                .show(ctx, |ui| {
+                    let mut select_idx = None;
+                    let mut close_idx = None;
+                    let mut open_new = false;
+                    ScrollArea::horizontal().id_salt("top_tabs_scroll").show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (idx, tab) in self.tabs.iter().enumerate() {
+                                if tab.workspace_id != self.active_workspace_id {
+                                    continue;
+                                }
+                                let active = idx == self.active_tab;
+                                let fill = if active { p.surface_active } else { Color32::TRANSPARENT };
+                                Frame::new()
+                                    .fill(fill)
+                                    .stroke(if active { Stroke::new(1.0_f32, p.border) } else { Stroke::NONE })
+                                    .corner_radius(CornerRadius::same(7))
+                                    .inner_margin(Margin::symmetric(10, 3))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new(truncate(&tab.title, 20))
+                                                            .size(12.0)
+                                                            .color(if active { p.text } else { p.text_muted }),
+                                                    )
+                                                    .sense(Sense::click()),
+                                                )
+                                                .clicked()
+                                            {
+                                                select_idx = Some(idx);
+                                            }
+                                            if icon_button(ui, "×", 11.5, p, false, "Close").clicked() {
+                                                close_idx = Some(idx);
+                                            }
+                                        });
+                                    });
+                            }
+                            if icon_button(ui, "+", 14.0, p, false, "New Tab (Ctrl+T)").clicked() {
+                                open_new = true;
+                            }
+                        });
+                    });
+                    if let Some(i) = select_idx {
+                        self.select_tab(i, ctx);
+                    }
+                    if let Some(i) = close_idx {
+                        self.close_tab(i);
+                    }
+                    if open_new {
+                        self.open_new_tab("aether://newtab".to_string(), false, ctx);
+                    }
+                });
+        }
+    }
+
+    #[allow(dead_code)]
     fn render_custom_titlebar(&mut self, ctx: &egui::Context) {
         let p = self.palette();
         let active_private = self.tabs.get(self.active_tab).map(|t| t.is_private).unwrap_or(false);
@@ -1839,6 +2160,7 @@ if ($h -ne [IntPtr]::Zero) {{
             });
     }
 
+    #[allow(dead_code)]
     fn render_address_bar(&mut self, ctx: &egui::Context) {
         if !self.settings.show_address_bar {
             return;
@@ -2100,16 +2422,16 @@ if ($h -ne [IntPtr]::Zero) {{
         }
         let p = self.palette();
 
-        // Compact favicon-only rail (56px) that auto-expands to full width (238px) on hover
+        // Compact favicon-only rail (52px) that auto-expands to full width (234px) on hover
         let prev_width = if !self.settings.sidebar_auto_collapse || self.sidebar_hovered {
-            238.0
+            234.0
         } else {
-            56.0
+            52.0
         };
         if self.settings.sidebar_auto_collapse {
             let pointer_in = ctx
                 .input(|i| i.pointer.hover_pos())
-                .map(|pt| pt.x <= prev_width + 4.0 && pt.y >= 42.0)
+                .map(|pt| pt.x <= prev_width + 4.0 && pt.y >= 44.0)
                 .unwrap_or(false);
             self.sidebar_hovered =
                 pointer_in || self.tab_context_menu.is_some() || self.adding_workspace;
@@ -2118,7 +2440,7 @@ if ($h -ne [IntPtr]::Zero) {{
         }
 
         let compact = self.settings.sidebar_auto_collapse && !self.sidebar_hovered;
-        let panel_width = if compact { 56.0 } else { 238.0 };
+        let panel_width = if compact { 52.0 } else { 234.0 };
 
         egui::SidePanel::left("left_tab_sidebar")
             .resizable(false)
@@ -2127,7 +2449,7 @@ if ($h -ne [IntPtr]::Zero) {{
                 Frame::new().fill(p.shell_bg).inner_margin(Margin {
                     left: if compact { 6 } else { 10 },
                     right: if compact { 6 } else { 8 },
-                    top: 4,
+                    top: 6,
                     bottom: 10,
                 }),
             )
@@ -2136,70 +2458,78 @@ if ($h -ne [IntPtr]::Zero) {{
                 let mut close_idx = None;
 
                 if compact {
-                    // Compact Favicon-Only Mode
+                    // 3A Stealth 52px Vertical Rail: rounded-square icon tiles + 2px bright white active bar
                     ui.vertical_centered(|ui| {
-                        // Active workspace color dot
-                        if let Some(ws) = self.workspaces.iter().find(|w| w.id == self.active_workspace_id) {
-                            let ws_col = Color32::from_rgb(ws.color_rgb[0], ws.color_rgb[1], ws.color_rgb[2]);
-                            let (r, _) = ui.allocate_exact_size(Vec2::new(36.0, 12.0), Sense::hover());
-                            ui.painter().rect_filled(
-                                Rect::from_center_size(r.center(), Vec2::new(22.0, 4.0)),
-                                CornerRadius::same(2),
-                                ws_col,
-                            );
-                        }
-                        ui.add_space(6.0);
-
-                        // Compact '+' New Tab button
-                        let (nt_rect, nt_resp) = ui.allocate_exact_size(Vec2::new(36.0, 34.0), Sense::click());
-                        let nt_bg = if nt_resp.hovered() { p.surface_hover } else { p.surface };
-                        ui.painter().rect_filled(nt_rect, CornerRadius::same(9), nt_bg);
-                        ui.painter().rect_stroke(nt_rect, CornerRadius::same(9), Stroke::new(1.0_f32, p.border), StrokeKind::Inside);
-                        ui.painter().text(nt_rect.center(), egui::Align2::CENTER_CENTER, "+", FontId::proportional(16.0), p.text);
-                        if nt_resp.clicked() {
-                            self.open_new_tab("aether://newtab".to_string(), false, ctx);
-                        }
-
-                        ui.add_space(10.0);
-
-                        // Compact favicon list for all tabs in active workspace
                         ScrollArea::vertical()
                             .id_salt("compact_tabs_scroll")
-                            .max_height((ui.available_height() - 42.0).max(80.0))
+                            .max_height((ui.available_height() - 106.0).max(80.0))
                             .show(ui, |ui| {
                                 for (idx, tab) in self.tabs.iter().enumerate() {
                                     if tab.workspace_id != self.active_workspace_id {
                                         continue;
                                     }
                                     let active = idx == self.active_tab;
-                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 36.0), Sense::click());
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 36.0), Sense::click());
+                                    let tile_rect = Rect::from_center_size(
+                                        Pos2::new(rect.center().x + 1.0, rect.center().y),
+                                        Vec2::new(34.0, 34.0),
+                                    );
                                     let fill = if active {
                                         p.surface_active
                                     } else if resp.hovered() {
                                         p.surface_hover
                                     } else {
-                                        Color32::TRANSPARENT
+                                        p.surface
                                     };
-                                    ui.painter().rect_filled(rect, CornerRadius::same(9), fill);
+                                    ui.painter().rect_filled(tile_rect, CornerRadius::same(8), fill);
+                                    ui.painter().rect_stroke(
+                                        tile_rect,
+                                        CornerRadius::same(8),
+                                        Stroke::new(1.0_f32, p.border),
+                                        StrokeKind::Inside,
+                                    );
                                     if active {
+                                        // Razor-thin 2px bright white active indicator bar (3A signature)
                                         let bar = Rect::from_min_size(
-                                            Pos2::new(rect.min.x + 1.0, rect.min.y + 8.0),
-                                            Vec2::new(3.0, rect.height() - 16.0),
+                                            Pos2::new(rect.min.x - 4.0, tile_rect.min.y + 7.0),
+                                            Vec2::new(2.0, tile_rect.height() - 14.0),
                                         );
-                                        ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent);
+                                        ui.painter().rect_filled(bar, CornerRadius::same(1), Color32::WHITE);
                                     }
                                     let (ch, col) = site_badge(&tab.url, &tab.title, tab.is_private, p.accent);
-                                    ui.painter().circle_filled(rect.center(), 11.0, col);
-                                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ch, FontId::proportional(11.0), Color32::WHITE);
+                                    ui.painter().circle_filled(tile_rect.center(), 9.5, col);
+                                    ui.painter().text(
+                                        tile_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        ch,
+                                        FontId::proportional(10.5),
+                                        Color32::WHITE,
+                                    );
                                     if resp.hovered() {
                                         ctx.set_cursor_icon(CursorIcon::PointingHand);
                                     }
                                     if resp.clicked() {
                                         select_idx = Some(idx);
                                     }
-                                    ui.add_space(3.0);
+                                    ui.add_space(5.0);
                                 }
                             });
+                    });
+
+                    // Bottom stacked monochrome icons (+, Settings, Profile/Commands) matching 3A mockup
+                    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        if icon_button(ui, "👤", 13.5, p, false, "Command Palette (Ctrl+K) / Profile").clicked() {
+                            self.show_command_palette = true;
+                            self.palette_query.clear();
+                            self.palette_selected = 0;
+                        }
+                        if icon_button(ui, "⚙", 14.0, p, false, "Settings").clicked() {
+                            self.open_new_tab("aether://settings".to_string(), false, ctx);
+                        }
+                        if icon_button(ui, "+", 16.0, p, false, "New Tab (Ctrl+T)").clicked() {
+                            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+                        }
                     });
 
                     if let Some(i) = select_idx {
@@ -3947,8 +4277,7 @@ impl eframe::App for AetherApp {
         self.poll_worker_and_mcp(ctx);
         self.handle_shortcuts(ctx);
         self.handle_frameless_resize(ctx);
-        self.render_custom_titlebar(ctx);
-        self.render_address_bar(ctx);
+        self.render_stealth_top_bar(ctx);
         self.render_left_sidebar(ctx);
 
         // Right Productivity Drawer (Gemini AI, Notes, Bitwarden Vault)

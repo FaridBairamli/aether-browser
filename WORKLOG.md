@@ -118,3 +118,11 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   3. Added a 1-click **`🧹 Free RAM`** button in the titlebar that hibernates inactive tabs, destroys background WebView2 processes, and trims Aether's Windows working set (`SetProcessWorkingSetSize`).
 * **Where:** `crates/browser-app/src/webview_host.rs`, `crates/browser-app/src/theme.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
 * **Why:** User reported `833 MB` total Task Manager usage (mostly from multiple background WebView2 renderers + DX12 staging pools). Verified live (`PID 4564`, `AETHER_RAM_MB=128.3`).
+
+### [2026-12-17 10:10] UI Redesign: 3A Stealth Single-Bar Carbon
+* **What:**
+  1. Overhauled `AetherDark` in `theme.rs` to exact **Stealth Carbon** (`#09090B` pitch-black shell, `#141417` omnibox/tiles, `#27272A` 1px zinc hairlines, `#F4F4F5` monochrome highlight, `#10B981` emerald MCP dot).
+  2. Merged the titlebar and address bar into a single **44px unified Stealth Top Bar** (`render_stealth_top_bar`) featuring the `Æ Aether` monogram, minimalist `‹ ›` chevrons, centered omnibox pill with inline `● MCP`, `<ms>`, `WebView2 / Rust`, and `◆ Gemini` micro-chips, and minimalist Windows controls.
+  3. Redesigned the `52px` compact left rail with `34x34` rounded-square icon tiles, a razor-thin `2px` bright white active indicator bar, and stacked `+`, `⚙`, `👤` bottom icons (preserving hover-to-expand to `234px`).
+* **Where:** `crates/browser-app/src/theme.rs`, `crates/browser-app/src/main.rs`, `dist/Aether-0.3.0-win64/aether.exe`.
+* **Why:** User selected Nano Banana 3 mockup **3A (Stealth Single-Bar Carbon)**. Visually verified live on `https://github.com/FaridBairamli/aether-browser` (`PID 9704`, `1360x860`) and pushed to GitHub.
