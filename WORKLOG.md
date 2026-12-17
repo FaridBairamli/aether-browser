@@ -223,3 +223,11 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   4. **Versioned Release (`v0.4.5`):** Bumped versions to `0.4.5` and packaged `dist/Aether-0.4.5-win64.zip` while preserving `0.3.0`–`0.4.4`.
 - **Where:** `crates/engine-net/src/adblock.rs`, `crates/browser-app/src/webview_host.rs`, `crates/browser-app/src/main.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
 - **Why:** Previously `AdBlocker` only ran inside the custom pure-Rust engine, leaving WebView2 pages unprotected against ads, popups, and trackers.
+
+---
+
+## 2026-12-17 — Docs: Refreshed README & GitHub Repository About Metadata
+
+- **What:** Refreshed `README.md` to highlight all features through `v0.4.5` (3-layer WebView2 + Rust AdBlocker, Extensions Bar, Universal MCP for Claude Code/Codex/Cursor/Antigravity, locked-height sidebar + train-track dock animations, and `PROJECT_INDEX.md` link), pushed to GitHub, and updated the GitHub repository About description and topics.
+- **Where:** `README.md`, GitHub repository metadata (`FaridBairamli/aether-browser`).
+- **Why:** Keep the public GitHub landing page, README, and repository metadata accurate and up to date with `v0.4.5`.
