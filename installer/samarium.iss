@@ -4,13 +4,13 @@
 [Setup]
 AppId={{B8F5C321-0A64-5D2C-9E72-SAMARIUM0101}
 AppName=Samarium Browser
-AppVersion=1.0.1
+AppVersion=1.1.0
 AppPublisher=Samarium Contributors
 DefaultDirName={localappdata}\Samarium
 DefaultGroupName=Samarium Browser
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=Samarium-Setup-1.0.1
+OutputBaseFilename=Samarium-Setup-1.1.0
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

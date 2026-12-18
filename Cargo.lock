@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "browser-ai"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "log",
  "reqwest",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "browser-app"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "browser-ai",
  "browser-plugins",
@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "browser-plugins"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "directories",
  "serde",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "browser-storage"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -1260,21 +1260,21 @@ dependencies = [
 
 [[package]]
 name = "engine-css"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "engine-html",
 ]
 
 [[package]]
 name = "engine-html"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "engine-js"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "boa_engine",
  "serde",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "engine-layout"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "engine-css",
  "engine-html",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "engine-net"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "adblock",
  "log",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "engine-render"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "egui",
  "engine-css",

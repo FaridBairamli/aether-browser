@@ -322,3 +322,8 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   5. Created the dedicated `.agents/skills/samarium-qa-tester/SKILL.md` QA Tester skill.
 * **Where:** `crates/engine-net/Cargo.toml`, `crates/engine-net/src/adblock.rs`, `crates/browser-app/src/webview_host.rs`, `crates/browser-app/src/main.rs`, `.agents/skills/samarium-qa-tester/SKILL.md`.
 * **Verification:** `cargo test --workspace` (13/13 passed, 0 warnings), `cargo build --release -p browser-app` (0 warnings), installed to `%LOCALAPPDATA%\Samarium`, and visually verified via live mouse/keyboard + `PrintWindow` captures across YouTube (top search bar intact), GitHub (`WebView2`), Sidebar Hover, Omnibox Autocomplete, Command Palette (`Ctrl+K`), Settings, and Task Manager (`166.2 MB` shell RAM).
+
+### [2026-12-18 15:45] Release v1.1.0 — Samarium Browser Official Release
+* **What:** Bumped workspace, Inno Setup script, PowerShell installer, and README badge to `v1.1.0`, packaged `dist/Samarium-1.1.0-win64/` and `dist/Samarium-1.1.0-win64.zip` (9.38 MB, preserving all older `dist/Aether-*` archives), tagged `v1.1.0`, pushed to GitHub, and published the `v1.1.0` GitHub Release.
+* **Where:** `Cargo.toml`, `installer/samarium.iss`, `installer/Install-Samarium.ps1`, `README.md`, `dist/Samarium-1.1.0-win64*`, `WORKLOG.md`.
+* **Verification:** `cargo test --workspace` (13/13 passed, 0 warnings), `cargo build --release -p browser-app` (0 warnings), live `/health` returned `{"browser":"Samarium","mcp_endpoint":"/mcp","status":"ok","version":"1.1.0"}`.
