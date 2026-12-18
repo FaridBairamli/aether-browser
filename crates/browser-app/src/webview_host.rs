@@ -68,14 +68,14 @@ fn build_webview_init_script(
 
         format!(
             r#"(function() {{
-  if (window.__aetherShieldInstalled) return;
-  window.__aetherShieldInstalled = true;
+  if (window.__samariumShieldInstalled) return;
+  window.__samariumShieldInstalled = true;
 
   const BLOCKED_DOMAINS = new Set({domains_json});
   const BLOCKED_PATHS = {paths_json};
   let pendingAdCount = 0;
   let lastAudioPlaying = false;
-  window.__aetherMuted = false;
+  window.__samariumMuted = false;
 
   function postIpc(obj) {{
     try {{
@@ -99,7 +99,7 @@ fn build_webview_init_script(
     let playing = false;
     for (let i = 0; i < media.length; i++) {{
       const m = media[i];
-      if (window.__aetherMuted && !m.muted) m.muted = true;
+      if (window.__samariumMuted && !m.muted) m.muted = true;
       if (!m.paused && !m.ended && m.readyState > 2 && !m.muted && m.volume > 0) {{
         playing = true;
       }}
@@ -111,7 +111,7 @@ fn build_webview_init_script(
   }}, 900);
 
   function isSiteAllowlisted() {{
-    const list = window.__aetherAllowlist || [];
+    const list = window.__samariumAllowlist || [];
     const h = (location.hostname || '').toLowerCase();
     for (let i = 0; i < list.length; i++) {{
       const d = String(list[i] || '').toLowerCase();
@@ -121,12 +121,12 @@ fn build_webview_init_script(
   }}
 
   function isBlockedUrl(raw) {{
-    if (!window.__aetherAdblockEnabled || isSiteAllowlisted() || !raw || typeof raw !== 'string') return false;
+    if (!window.__samariumAdblockEnabled || isSiteAllowlisted() || !raw || typeof raw !== 'string') return false;
     if (raw.startsWith('data:') || raw.startsWith('blob:') || raw.startsWith('javascript:')) return false;
     try {{
       const u = new URL(raw, location.href);
       let host = u.hostname.toLowerCase();
-      const custom = window.__aetherCustomRules || [];
+      const custom = window.__samariumCustomRules || [];
       while (host) {{
         if (BLOCKED_DOMAINS.has(host) || custom.includes(host)) {{
           recordBlocked();
@@ -153,7 +153,7 @@ fn build_webview_init_script(
     window.fetch = function(input, init) {{
       const url = typeof input === 'string' ? input : (input && input.url) || '';
       if (isBlockedUrl(url)) {{
-        return Promise.resolve(new Response('', {{ status: 204, statusText: 'Blocked by Aether' }}));
+        return Promise.resolve(new Response('', {{ status: 204, statusText: 'Blocked by Samarium' }}));
       }}
       return origFetch.apply(this, arguments);
     }};
@@ -163,12 +163,12 @@ fn build_webview_init_script(
   const origXhrOpen = XMLHttpRequest.prototype.open;
   const origXhrSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function(method, url) {{
-    this.__aetherBlocked = isBlockedUrl(typeof url === 'string' ? url : String(url || ''));
-    if (this.__aetherBlocked) return;
+    this.__samariumBlocked = isBlockedUrl(typeof url === 'string' ? url : String(url || ''));
+    if (this.__samariumBlocked) return;
     return origXhrOpen.apply(this, arguments);
   }};
   XMLHttpRequest.prototype.send = function() {{
-    if (this.__aetherBlocked) return;
+    if (this.__samariumBlocked) return;
     return origXhrSend.apply(this, arguments);
   }};
 
@@ -192,7 +192,7 @@ fn build_webview_init_script(
   const origAppend = Node.prototype.appendChild;
   const origInsert = Node.prototype.insertBefore;
   function shouldBlockNode(node) {{
-    if (!window.__aetherAdblockEnabled || isSiteAllowlisted() || !node || node.nodeType !== 1) return false;
+    if (!window.__samariumAdblockEnabled || isSiteAllowlisted() || !node || node.nodeType !== 1) return false;
     const tag = node.tagName;
     if (tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'IMG') {{
       const src = node.src || (node.getAttribute && node.getAttribute('src')) || '';
@@ -209,22 +209,18 @@ fn build_webview_init_script(
     return origInsert.call(this, child, ref);
   }};
 
-  // 6. Cosmetic CSS Ad-Hiding
+  // 6. Surgical Cosmetic CSS Ad-Hiding (EasyList / uBlock Origin safe selectors —
+  // NEVER uses substring [id*="ad-container"] or [class*="ad-"] which break #masthead-container etc.)
   const COSMETIC_CSS = `
     ins.adsbygoogle, [id^="google_ads_iframe"], [id^="div-gpt-ad"], [data-google-query-id],
-    [data-ad-slot], [data-ad-client], [data-ad-unit], [data-ad-region], [data-adtest],
-    [aria-label="Advertisement"], [aria-label="Sponsored"],
+    [data-ad-slot], [data-ad-client], [data-ad-unit], [data-adtest],
     iframe[src*="doubleclick.net"], iframe[src*="googlesyndication.com"],
     iframe[src*="amazon-adsystem.com"], iframe[src*="adnxs.com"], iframe[src*="criteo."],
     iframe[src*="taboola.com"], iframe[src*="outbrain.com"], iframe[src*="adsterra.com"],
     iframe[src*="propellerads.com"], iframe[src*="exoclick.com"], iframe[src*="exosrv.com"],
     iframe[src*="mgid.com"], iframe[src*="revcontent.com"], iframe[src*="a-ads.com"],
-    .adsbygoogle, .OUTBRAIN, .trc_rbox, [id^="taboola-"], [class*="taboola-"],
-    [id^="mgid"], [id^="rc-widget"], [class*="ad-banner"], [class*="ad_banner"],
-    [class*="ad-container"], [class*="ad_container"], [class*="ad-wrapper"],
-    [class*="ad-slot"], [class*="ad_slot"], [class*="ad-unit"], [class*="sponsored-ad"],
-    [id*="ad-banner"], [id*="ad_banner"], [id*="ad-container"], [id*="ad_container"],
-    [id*="ad-slot"], [id*="ad_slot"], amp-ad, amp-embed[type="taboola"], amp-embed[type="outbrain"],
+    .adsbygoogle, .OUTBRAIN, .trc_rbox, [id^="taboola-"], [id^="mgid"], [id^="rc-widget"],
+    amp-ad, amp-embed[type="taboola"], amp-embed[type="outbrain"],
     ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-banner-promo-renderer,
     ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer, ytd-companion-slot-renderer,
     ytd-action-companion-ad-renderer, ytd-promoted-video-renderer, ytd-enforcement-message-view-model,
@@ -235,12 +231,12 @@ fn build_webview_init_script(
   `;
 
   function syncCosmeticStyle() {{
-    let styleEl = document.getElementById('__aether_adblock_css');
-    const active = window.__aetherAdblockEnabled && !isSiteAllowlisted();
+    let styleEl = document.getElementById('__samarium_adblock_css');
+    const active = window.__samariumAdblockEnabled && !isSiteAllowlisted();
     if (active) {{
       if (!styleEl && document.documentElement) {{
         styleEl = document.createElement('style');
-        styleEl.id = '__aether_adblock_css';
+        styleEl.id = '__samarium_adblock_css';
         styleEl.textContent = COSMETIC_CSS;
         document.documentElement.appendChild(styleEl);
       }}
@@ -249,21 +245,21 @@ fn build_webview_init_script(
     }}
   }}
 
-  window.__aetherSetAdblock = function(enabled, allowlist, customRules) {{
-    window.__aetherAdblockEnabled = !!enabled;
-    if (Array.isArray(allowlist)) window.__aetherAllowlist = allowlist;
-    if (Array.isArray(customRules)) window.__aetherCustomRules = customRules;
+  window.__samariumSetAdblock = function(enabled, allowlist, customRules) {{
+    window.__samariumAdblockEnabled = !!enabled;
+    if (Array.isArray(allowlist)) window.__samariumAllowlist = allowlist;
+    if (Array.isArray(customRules)) window.__samariumCustomRules = customRules;
     syncCosmeticStyle();
   }};
 
-  window.__aetherSetMuted = function(muted) {{
-    window.__aetherMuted = !!muted;
+  window.__samariumSetMuted = function(muted) {{
+    window.__samariumMuted = !!muted;
     const media = document.querySelectorAll('video, audio');
-    for (let i = 0; i < media.length; i++) media[i].muted = window.__aetherMuted;
-    postIpc({{ type: 'audio', playing: !window.__aetherMuted && lastAudioPlaying }});
+    for (let i = 0; i < media.length; i++) media[i].muted = window.__samariumMuted;
+    postIpc({{ type: 'audio', playing: !window.__samariumMuted && lastAudioPlaying }});
   }};
 
-  window.__aetherTogglePip = function() {{
+  window.__samariumTogglePip = function() {{
     if (document.pictureInPictureElement) {{
       document.exitPictureInPicture().catch(function() {{}});
       return;
@@ -274,7 +270,7 @@ fn build_webview_init_script(
     }}
   }};
 
-  window.__aetherFind = function(q, backwards) {{
+  window.__samariumFind = function(q, backwards) {{
     if (!q) {{
       postIpc({{ type: 'find_count', count: 0 }});
       return;
@@ -296,16 +292,13 @@ fn build_webview_init_script(
   // 7. Auto-Reject Cookie Consent Banners
   let cookieClicked = false;
   function rejectCookieBanners() {{
-    if (!window.__aetherAutoRejectCookies || cookieClicked) return;
+    if (!window.__samariumAutoRejectCookies || cookieClicked) return;
     const selectors = [
       '#onetrust-reject-all-handler',
       '#CybotCookiebotDialogBodyButtonDecline',
       '#didomi-notice-disagree-button',
       '.qc-cmp2-summary-buttons button[mode="secondary"]',
-      'button[aria-label="Reject all"]',
-      'button[data-testid="reject-all"]',
-      'button[id*="reject" i]',
-      'button[class*="reject-all" i]'
+      'button[data-testid="reject-all"]'
     ];
     for (let i = 0; i < selectors.length; i++) {{
       const btn = document.querySelector(selectors[i]);
@@ -318,7 +311,7 @@ fn build_webview_init_script(
   }}
 
   function cleanAdsAndYoutube() {{
-    if (window.__aetherAdblockEnabled && !isSiteAllowlisted()) {{
+    if (window.__samariumAdblockEnabled && !isSiteAllowlisted()) {{
       syncCosmeticStyle();
       const frames = document.querySelectorAll('iframe[src]');
       for (let i = 0; i < frames.length; i++) {{
@@ -382,7 +375,7 @@ fn build_webview_init_script(
     };
 
     format!(
-        "window.__aetherAdblockEnabled = {};\nwindow.__aetherAutoRejectCookies = {};\nwindow.__aetherAllowlist = {};\nwindow.__aetherCustomRules = {};\n{}\n{}",
+        "window.__samariumAdblockEnabled = {};\nwindow.__samariumAutoRejectCookies = {};\nwindow.__samariumAllowlist = {};\nwindow.__samariumCustomRules = {};\n{}\n{}",
         if adblock_enabled { "true" } else { "false" },
         if auto_reject_cookies { "true" } else { "false" },
         allow_json,
@@ -439,7 +432,7 @@ impl WebViewHost {
         custom_rules: Vec<String>,
         ipc_tx: Option<Sender<WebViewIpcEvent>>,
     ) -> Self {
-        let data_dir = directories::ProjectDirs::from("dev", "Aether", "AetherBrowser")
+        let data_dir = directories::ProjectDirs::from("dev", "Samarium", "SamariumBrowser")
             .map(|p| p.data_dir().join("webview2"));
         Self {
             web_context: WebContext::new(data_dir),
@@ -471,7 +464,7 @@ impl WebViewHost {
         let allow_json = serde_json::to_string(allowlist).unwrap_or_else(|_| "[]".to_string());
         let custom_json = serde_json::to_string(custom_rules).unwrap_or_else(|_| "[]".to_string());
         let js = format!(
-            "window.__aetherAutoRejectCookies = {}; if (window.__aetherSetAdblock) window.__aetherSetAdblock({}, {}, {});",
+            "window.__samariumAutoRejectCookies = {}; if (window.__samariumSetAdblock) window.__samariumSetAdblock({}, {}, {});",
             if auto_reject_cookies { "true" } else { "false" },
             if adblock_enabled { "true" } else { "false" },
             allow_json,
@@ -698,7 +691,7 @@ impl WebViewHost {
     pub fn set_muted(&self, tab_id: u64, muted: bool) {
         if let Some(managed) = self.views.get(&tab_id) {
             let js = format!(
-                "if (window.__aetherSetMuted) window.__aetherSetMuted({});",
+                "if (window.__samariumSetMuted) window.__samariumSetMuted({});",
                 if muted { "true" } else { "false" }
             );
             let _ = managed.webview.evaluate_script(&js);
@@ -709,7 +702,7 @@ impl WebViewHost {
         if let Some(managed) = self.views.get(&tab_id) {
             let _ = managed
                 .webview
-                .evaluate_script("if (window.__aetherTogglePip) window.__aetherTogglePip();");
+                .evaluate_script("if (window.__samariumTogglePip) window.__samariumTogglePip();");
         }
     }
 
@@ -728,7 +721,7 @@ impl WebViewHost {
         if let Some(managed) = self.views.get(&tab_id) {
             let q_json = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".to_string());
             let js = format!(
-                "if (window.__aetherFind) window.__aetherFind({q_json}, {});",
+                "if (window.__samariumFind) window.__samariumFind({q_json}, {});",
                 if backwards { "true" } else { "false" }
             );
             let _ = managed.webview.evaluate_script(&js);

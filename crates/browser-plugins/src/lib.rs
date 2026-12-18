@@ -69,7 +69,7 @@ impl PluginHost {
     fn seed_starter_plugins(&self) {
         let starter_plugins = vec![
             PluginManifest {
-                id: "aether-word-counter".to_string(),
+                id: "samarium-word-counter".to_string(),
                 name: "Page Word Counter".to_string(),
                 version: "1.0.0".to_string(),
                 description: "Logs the active page's word count and reading time to the JS Console.".to_string(),
@@ -86,7 +86,7 @@ impl PluginHost {
                 enabled: true,
             },
             PluginManifest {
-                id: "aether-dark-reader-lite".to_string(),
+                id: "samarium-dark-reader-lite".to_string(),
                 name: "Dark Reader Lite".to_string(),
                 version: "1.0.0".to_string(),
                 description: "Applies a gentle dark reading surface to bright websites.".to_string(),
@@ -142,7 +142,7 @@ impl PluginHost {
     pub fn builtin_catalog() -> Vec<PluginManifest> {
         vec![
             PluginManifest {
-                id: "aether-word-counter".to_string(),
+                id: "samarium-word-counter".to_string(),
                 name: "Page Word Counter".to_string(),
                 version: "1.0.0".to_string(),
                 description: "Logs the active page's word count and reading time to the JS Console.".to_string(),
@@ -153,7 +153,7 @@ impl PluginHost {
                 enabled: true,
             },
             PluginManifest {
-                id: "aether-dark-reader-lite".to_string(),
+                id: "samarium-dark-reader-lite".to_string(),
                 name: "Dark Reader Lite".to_string(),
                 version: "1.0.0".to_string(),
                 description: "Applies a gentle dark carbon reading surface to bright websites.".to_string(),
@@ -164,7 +164,7 @@ impl PluginHost {
                 enabled: true,
             },
             PluginManifest {
-                id: "aether-sponsorblock-lite".to_string(),
+                id: "samarium-sponsorblock-lite".to_string(),
                 name: "SponsorBlock Lite (YouTube)".to_string(),
                 version: "1.0.0".to_string(),
                 description: "Auto-hides YouTube promo shelves, shorts clutter, and sponsor banners.".to_string(),
@@ -175,7 +175,7 @@ impl PluginHost {
                 enabled: true,
             },
             PluginManifest {
-                id: "aether-focus-reader".to_string(),
+                id: "samarium-focus-reader".to_string(),
                 name: "Focus Reading Width".to_string(),
                 version: "1.0.0".to_string(),
                 description: "Centers long articles with comfortable line-height for effortless reading.".to_string(),
@@ -186,7 +186,7 @@ impl PluginHost {
                 enabled: true,
             },
             PluginManifest {
-                id: "aether-json-viewer".to_string(),
+                id: "samarium-json-viewer".to_string(),
                 name: "Clean JSON & Code Contrast".to_string(),
                 version: "1.0.0".to_string(),
                 description: "Enhances monospace readability on raw JSON, code blocks, and API pages.".to_string(),
@@ -222,7 +222,7 @@ fn matches_pattern(pattern: &str, url: &str) -> bool {
 }
 
 fn default_plugins_dir() -> PathBuf {
-    if let Some(proj) = ProjectDirs::from("dev", "Aether", "AetherBrowser") {
+    if let Some(proj) = ProjectDirs::from("dev", "Samarium", "SamariumBrowser") {
         proj.data_dir().join("plugins")
     } else {
         PathBuf::from("plugins")
@@ -235,13 +235,13 @@ mod tests {
 
     #[test]
     fn seeds_loads_and_toggles_plugins() {
-        let dir = std::env::temp_dir().join("aether_plugins_test");
+        let dir = std::env::temp_dir().join("samarium_plugins_test");
         let _ = std::fs::remove_dir_all(&dir);
         let mut host = PluginHost::load_from_dir(dir.clone());
         assert_eq!(host.plugins.len(), 2);
         let active = host.matching_plugins("https://example.com");
         assert_eq!(active.len(), 1);
-        host.toggle_plugin("aether-dark-reader-lite");
+        host.toggle_plugin("samarium-dark-reader-lite");
         assert_eq!(host.matching_plugins("https://example.com").len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }

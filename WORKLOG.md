@@ -302,3 +302,23 @@ A chronological log of everything built, fixed, tested, and verified for **Aethe
   4. Added `.auto_shrink([false, false])` to `aether://tasks` `ScrollArea` to eliminate the mid-screen vertical scrollbar/border line on wide monitors.
 - **Where:** `crates/browser-app/src/theme.rs`, `crates/browser-app/src/main.rs`, `Cargo.toml`, `README.md`, `installer/aether.iss`, `installer/Install-Aether.ps1`.
 - **Why:** Polish every visual detail caught by real end-to-end screenshot inspection.
+
+---
+
+## Session — Rebrand to Samarium Browser (`Sm`, #62)
+
+### [2026-12-18 12:35] Rebrand Aether → Samarium, Transparent Crystal Logo & Auto-Migration
+* **What:** Rebranded the desktop browser, binary (`samarium.exe`), internal URL scheme (`samarium://`), themes (`SamariumDark`/`SamariumLight`), MCP server & tools (`samarium_*`), installers (`samarium.iss`, `Install-Samarium.ps1`, `Uninstall-Samarium.ps1`), docs (`README.md`, `PROJECT_INDEX.md`, `AGENTS.md`, `GEMINI.md`), and workspace skills from **Aether** to **Samarium**. Generated transparent cutout hexagon logo assets (`assets/samarium.png` 1024×1024 RGBA and multi-res `assets/samarium.ico` 16–256px).
+* **Where:** `assets/samarium.{png,ico}`, `crates/browser-app/`, `crates/browser-ai/`, `crates/browser-storage/`, `crates/browser-plugins/`, `crates/engine-net/`, `crates/engine-html/`, `crates/engine-js/`, `installer/`, `.agents/skills/`, `README.md`, `PROJECT_INDEX.md`, `AGENTS.md`, `GEMINI.md`.
+* **Why:** Avoid name collision with existing browsers named Aether. Added `migrate_legacy_aether_data()` in `browser-storage` (automatically copies `%APPDATA%\Aether\AetherBrowser` → `%APPDATA%\Samarium\SamariumBrowser` while skipping ephemeral caches, migrates `aether*.db` → `samarium*.db`, copies `G:\My Drive\AetherSync\aether_sync.enc` → `G:\My Drive\SamariumSync\samarium_sync.enc`, and preserves backward-compatible decryption, serde theme aliases, `aether://` URL rewriting, and `aether_*` MCP tool aliases). Also updated `aether-build-release/SKILL.md` so pushing to GitHub only happens on explicit user `"push"` command.
+* **Verification:** Static cross-crate audit confirmed zero unintended `aether` references in Rust sources; live `cargo test` / `cargo build --release` pending Rust toolchain availability on this machine.
+
+### [2026-12-18 15:16] Brave `adblock-rust` Integration, Minimize Button Fix & Live QA Pass
+* **What:**
+  1. Integrated Brave's external **`adblock` (`adblock-rust` v0.13.7)** engine into `crates/engine-net/src/adblock.rs` using EasyList/EasyPrivacy-syntax third-party rules + core CDN exception rules (`ytimg.com`, `ggpht.com`, `googlevideo.com`, `cdninstagram.com`, `fbcdn.net`, `githubassets.com`) and removed `yastatic.net` / `connect.facebook.net` from default blocking.
+  2. Removed destructive substring cosmetic CSS selectors (`[id*="ad-container"]`, `[class*="ad-wrapper"]`, `[class*="ad-banner"]`, etc.) from `crates/browser-app/src/webview_host.rs` that had matched YouTube's `#masthead-container` and hidden YouTube's top search bar.
+  3. Fixed top-bar right-side width reservation in `crates/browser-app/src/main.rs` (`right_reserved`) and added breathing space before the `— □ ×` Windows controls so the **Minimize (`—`)** button never crowds the utility pill and stays evenly spaced with Maximize and Close.
+  4. Fixed two additional bugs caught during live interactive mouse/keyboard QA: (a) `open_new_tab` now respects `default_engine_webview2` instead of falling back to the basic Rust engine; (b) `show_suggestions` omnibox autocomplete dropdown now dismisses cleanly on `Esc`, `Ctrl+K` Command Palette, tab switches, and internal `samarium://` pages.
+  5. Created the dedicated `.agents/skills/samarium-qa-tester/SKILL.md` QA Tester skill.
+* **Where:** `crates/engine-net/Cargo.toml`, `crates/engine-net/src/adblock.rs`, `crates/browser-app/src/webview_host.rs`, `crates/browser-app/src/main.rs`, `.agents/skills/samarium-qa-tester/SKILL.md`.
+* **Verification:** `cargo test --workspace` (13/13 passed, 0 warnings), `cargo build --release -p browser-app` (0 warnings), installed to `%LOCALAPPDATA%\Samarium`, and visually verified via live mouse/keyboard + `PrintWindow` captures across YouTube (top search bar intact), GitHub (`WebView2`), Sidebar Hover, Omnibox Autocomplete, Command Palette (`Ctrl+K`), Settings, and Task Manager (`166.2 MB` shell RAM).

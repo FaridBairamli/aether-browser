@@ -125,7 +125,7 @@ impl HttpClient {
             .tcp_nodelay(true)
             .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
             .redirect(reqwest::redirect::Policy::limited(10))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Aether/0.3 CustomRustEngine/0.3")
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Samarium/1.0 CustomRustEngine/1.0")
             .build()
             .expect("failed to initialize HTTP client");
         Self {
@@ -227,7 +227,7 @@ impl HttpClient {
                     )
                     .header(
                         USER_AGENT,
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Aether/0.1 CustomRustEngine/0.1",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Samarium/1.0 CustomRustEngine/1.0",
                     )
                     .send()
                     .map_err(format_reqwest_error)?;
@@ -303,10 +303,14 @@ impl HttpClient {
 pub fn resolve_input(input: &str, engine: SearchEngine) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return "aether://newtab".to_string();
+        return "samarium://newtab".to_string();
     }
 
-    if trimmed.starts_with("aether://")
+    if let Some(rest) = trimmed.strip_prefix("aether://") {
+        return format!("samarium://{rest}");
+    }
+
+    if trimmed.starts_with("samarium://")
         || trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
         || trimmed.starts_with("file://")
@@ -460,8 +464,8 @@ mod tests {
             "https://www.google.com/search?q=rust+browser"
         );
         assert_eq!(
-            resolve_input("aether://history", SearchEngine::Brave),
-            "aether://history"
+            resolve_input("samarium://history", SearchEngine::Brave),
+            "samarium://history"
         );
     }
 

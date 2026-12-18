@@ -51,7 +51,7 @@ use win32_utils::{
     SnapDirection,
 };
 
-const APP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/aether.png");
+const APP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/samarium.png");
 
 fn load_window_icon() -> Option<egui::IconData> {
     let img = image::load_from_memory(APP_LOGO_PNG).ok()?.to_rgba8();
@@ -85,7 +85,7 @@ fn main() -> eframe::Result<()> {
                 device_descriptor: Arc::new(|adapter| {
                     let base_limits = adapter.limits();
                     eframe::wgpu::DeviceDescriptor {
-                        label: Some("aether-low-ram-device"),
+                        label: Some("samarium-low-ram-device"),
                         required_features: eframe::wgpu::Features::empty(),
                         required_limits: eframe::wgpu::Limits::downlevel_webgl2_defaults()
                             .using_resolution(base_limits),
@@ -102,7 +102,7 @@ fn main() -> eframe::Result<()> {
     let wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Aether")
+        .with_title("Samarium")
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([800.0, 520.0])
         .with_decorations(false)
@@ -119,9 +119,9 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Aether",
+        "Samarium",
         native_options,
-        Box::new(|cc| Ok(Box::new(AetherApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(SamariumApp::new(cc)))),
     )
 }
 
@@ -212,7 +212,7 @@ struct Tab {
 
 impl Tab {
     fn new(id: u64, initial_url: String, workspace_id: String, is_private: bool) -> Self {
-        let is_internal = initial_url.starts_with("aether://");
+        let is_internal = initial_url.starts_with("samarium://");
         let title = internal_title(&initial_url).unwrap_or_else(|| initial_url.clone());
         let state = if is_internal {
             PageState::Internal
@@ -256,7 +256,7 @@ impl Tab {
     }
 
     fn hibernate(&mut self) {
-        if !self.url.starts_with("aether://") && !self.pinned {
+        if !self.url.starts_with("samarium://") && !self.pinned {
             self.state = PageState::Hibernated;
         }
     }
@@ -295,13 +295,13 @@ impl Tab {
 
 fn internal_title(url: &str) -> Option<String> {
     match url {
-        "aether://newtab" => Some("New Tab".to_string()),
-        "aether://history" => Some("History".to_string()),
-        "aether://bookmarks" => Some("Bookmarks".to_string()),
-        "aether://downloads" => Some("Downloads".to_string()),
-        "aether://plugins" => Some("Plugins & Scripts".to_string()),
-        "aether://settings" => Some("Settings".to_string()),
-        "aether://tasks" => Some("Task Manager".to_string()),
+        "samarium://newtab" => Some("New Tab".to_string()),
+        "samarium://history" => Some("History".to_string()),
+        "samarium://bookmarks" => Some("Bookmarks".to_string()),
+        "samarium://downloads" => Some("Downloads".to_string()),
+        "samarium://plugins" => Some("Plugins & Scripts".to_string()),
+        "samarium://settings" => Some("Settings".to_string()),
+        "samarium://tasks" => Some("Task Manager".to_string()),
         _ => None,
     }
 }
@@ -393,7 +393,7 @@ impl SettingsTab {
     }
 }
 
-struct AetherApp {
+struct SamariumApp {
     tabs: Vec<Tab>,
     active_tab: usize,
     split_tab: Option<usize>,
@@ -469,15 +469,21 @@ struct AetherApp {
     mcp_handle: ControlServerHandle,
 }
 
-impl AetherApp {
+impl SamariumApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_windows_fonts(&cc.egui_ctx);
 
         let storage = Storage::open_default().ok();
-        let settings = storage
+        let mut settings = storage
             .as_ref()
             .map(|s| s.load_settings().unwrap_or_default())
             .unwrap_or_default();
+        if settings.sync_folder.eq_ignore_ascii_case("G:\\My Drive\\AetherSync") {
+            settings.sync_folder = "G:\\My Drive\\SamariumSync".to_string();
+            if let Some(s) = &storage {
+                let _ = s.save_settings(&settings);
+            }
+        }
 
         apply_theme(&cc.egui_ctx, settings.theme);
 
@@ -527,7 +533,7 @@ impl AetherApp {
         };
 
         let app_logo_tex = decode_image_to_color_image(APP_LOGO_PNG)
-            .map(|img| cc.egui_ctx.load_texture("aether-app-logo", img, TextureOptions::LINEAR));
+            .map(|img| cc.egui_ctx.load_texture("samarium-app-logo", img, TextureOptions::LINEAR));
 
         let mut app = Self {
             tabs: Vec::new(),
@@ -631,20 +637,25 @@ impl AetherApp {
                     } else {
                         self.active_workspace_id.clone()
                     };
-                    let idx = self.open_tab_internal(saved.url.clone(), ws, false, false);
+                    let restored_url = if let Some(rest) = saved.url.strip_prefix("aether://") {
+                        format!("samarium://{rest}")
+                    } else {
+                        saved.url.clone()
+                    };
+                    let idx = self.open_tab_internal(restored_url.clone(), ws, false, false);
                     self.tabs[idx].pinned = saved.pinned;
                     if !saved.title.is_empty() {
                         self.tabs[idx].title = saved.title;
                     }
-                    if !saved.url.starts_with("aether://") {
+                    if !restored_url.starts_with("samarium://") {
                         let use_wv2 = self.settings.default_engine_webview2
-                            || (self.settings.auto_webview2 && should_auto_webview(&saved.url));
+                            || (self.settings.auto_webview2 && should_auto_webview(&restored_url));
                         self.tabs[idx].use_webview2 = use_wv2;
                         if i == target_active || saved.pinned {
                             if use_wv2 {
                                 self.tabs[idx].state = PageState::Internal;
                             } else {
-                                self.start_fetch(idx, saved.url, ctx);
+                                self.start_fetch(idx, restored_url, ctx);
                             }
                         } else {
                             self.tabs[idx].state = PageState::Hibernated;
@@ -658,7 +669,7 @@ impl AetherApp {
         }
 
         let ws = self.active_workspace_id.clone();
-        self.open_tab_internal("aether://newtab".to_string(), ws, false, true);
+        self.open_tab_internal("samarium://newtab".to_string(), ws, false, true);
     }
 
     fn switch_profile(&mut self, profile: &str, ctx: &egui::Context) {
@@ -715,10 +726,27 @@ impl AetherApp {
     }
 
     fn open_new_tab(&mut self, url: String, is_private: bool, ctx: &egui::Context) {
+        self.show_suggestions = false;
+        self.selected_suggestion = None;
+        self.inline_autocomplete = None;
         let ws = self.active_workspace_id.clone();
         let idx = self.open_tab_internal(url.clone(), ws, is_private, true);
-        if !url.starts_with("aether://") {
-            self.start_fetch(idx, url, ctx);
+        if !url.starts_with("samarium://") {
+            let use_wv2 = self.settings.default_engine_webview2
+                || (self.settings.auto_webview2 && should_auto_webview(&url));
+            if use_wv2 {
+                self.tabs[idx].use_webview2 = true;
+                self.tabs[idx].state = PageState::Internal;
+                let tid = self.tabs[idx].id;
+                self.webview_host.navigate(tid, &url);
+                if !is_private {
+                    if let Some(store) = &self.storage {
+                        let _ = store.record_visit(&url, &self.tabs[idx].title);
+                    }
+                }
+            } else {
+                self.start_fetch(idx, url, ctx);
+            }
         }
         self.persist_session();
         self.update_mcp_snapshot();
@@ -728,6 +756,9 @@ impl AetherApp {
         if idx >= self.tabs.len() {
             return;
         }
+        self.show_suggestions = false;
+        self.selected_suggestion = None;
+        self.inline_autocomplete = None;
         self.active_tab = idx;
         self.active_workspace_id = self.tabs[idx].workspace_id.clone();
         if self.tabs[idx].is_hibernated() {
@@ -760,7 +791,7 @@ impl AetherApp {
             let id = self.next_tab_id;
             self.next_tab_id += 1;
             let ws = self.active_workspace_id.clone();
-            self.tabs[0] = Tab::new(id, "aether://newtab".to_string(), ws, false);
+            self.tabs[0] = Tab::new(id, "samarium://newtab".to_string(), ws, false);
             self.active_tab = 0;
             self.sync_address_bar();
             self.persist_session();
@@ -768,7 +799,7 @@ impl AetherApp {
             return;
         }
         let removed = &self.tabs[idx];
-        if !removed.is_private && !removed.url.starts_with("aether://") {
+        if !removed.is_private && !removed.url.starts_with("samarium://") {
             self.closed_tabs.push(SavedTab {
                 url: removed.url.clone(),
                 title: removed.title.clone(),
@@ -808,7 +839,7 @@ impl AetherApp {
 
     fn active_site_zoom(&self) -> u32 {
         let url = &self.tabs[self.active_tab].url;
-        if url.starts_with("aether://") {
+        if url.starts_with("samarium://") {
             return 100;
         }
         let domain = domain_from_url(url);
@@ -821,7 +852,7 @@ impl AetherApp {
 
     fn adjust_active_zoom(&mut self, delta: i32, reset: bool, ctx: &egui::Context) {
         let tab = &self.tabs[self.active_tab];
-        if tab.url.starts_with("aether://") {
+        if tab.url.starts_with("samarium://") {
             return;
         }
         let domain = domain_from_url(&tab.url);
@@ -849,7 +880,7 @@ impl AetherApp {
         let split = self.split_tab;
         let mut count = 0;
         for (i, tab) in self.tabs.iter_mut().enumerate() {
-            if i != active && Some(i) != split && !tab.is_hibernated() && !tab.url.starts_with("aether://") && !tab.pinned {
+            if i != active && Some(i) != split && !tab.is_hibernated() && !tab.url.starts_with("samarium://") && !tab.pinned {
                 tab.hibernate();
                 self.webview_host.close_tab(tab.id);
                 count += 1;
@@ -885,7 +916,7 @@ impl AetherApp {
             }
             None => {
                 let ws = self.active_workspace_id.clone();
-                self.open_tab_internal("aether://newtab".to_string(), ws, false, false)
+                self.open_tab_internal("samarium://newtab".to_string(), ws, false, false)
             }
         };
         self.split_tab = Some(right_idx);
@@ -896,13 +927,13 @@ impl AetherApp {
         if let Some(pos) = self.tabs.iter().position(|t| t.workspace_id == ws_id) {
             self.select_tab(pos, ctx);
         } else {
-            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+            self.open_new_tab("samarium://newtab".to_string(), false, ctx);
         }
     }
 
     fn sync_address_bar(&mut self) {
         if let Some(tab) = self.tabs.get(self.active_tab) {
-            if tab.url == "aether://newtab" {
+            if tab.url == "samarium://newtab" {
                 self.address_input.clear();
             } else {
                 self.address_input = tab.url.clone();
@@ -938,7 +969,7 @@ impl AetherApp {
             }
             tab.url = url.clone();
             tab.scroll_offset_y = 0.0;
-            if url.starts_with("aether://") {
+            if url.starts_with("samarium://") {
                 tab.title = internal_title(&url).unwrap_or_else(|| url.clone());
                 tab.state = PageState::Internal;
                 tab.use_webview2 = false;
@@ -960,7 +991,7 @@ impl AetherApp {
             }
         }
 
-        if !url.starts_with("aether://") {
+        if !url.starts_with("samarium://") {
             if is_wv2 {
                 self.webview_host.navigate(tab_id, &url);
                 if !is_priv {
@@ -985,7 +1016,7 @@ impl AetherApp {
             return;
         }
         let url = self.tabs[idx].url.clone();
-        if url.starts_with("aether://") {
+        if url.starts_with("samarium://") {
             self.show_toast("Open a website first to switch engine mode");
             return;
         }
@@ -1043,7 +1074,7 @@ impl AetherApp {
                 return;
             }
             let url = tab.url.clone();
-            if !url.starts_with("aether://") {
+            if !url.starts_with("samarium://") {
                 self.start_fetch(self.active_tab, url, ctx);
             }
         }
@@ -1156,20 +1187,20 @@ impl AetherApp {
             let pics = directories::UserDirs::new()
                 .and_then(|u| u.picture_dir().map(|p| p.to_path_buf()))
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join("Aether");
+                .join("Samarium");
             let _ = std::fs::create_dir_all(&pics);
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let file = pics.join(format!("aether_{ts}.png"));
+            let file = pics.join(format!("samarium_{ts}.png"));
             let file_str = file.to_string_lossy().to_string();
 
             let script = format!(
                 r#"Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices;
-public class AetherShot {{
+public class SamariumShot {{
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [StructLayout(LayoutKind.Sequential)] public struct RECT {{ public int Left, Top, Right, Bottom; }}
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc f, IntPtr l);
@@ -1193,14 +1224,14 @@ public class AetherShot {{
     }}
 }}
 "@
-$h = [AetherShot]::Find({pid})
+$h = [SamariumShot]::Find({pid})
 if ($h -ne [IntPtr]::Zero) {{
-    $r = New-Object AetherShot+RECT
-    [AetherShot]::GetWindowRect($h, [ref]$r) | Out-Null
+    $r = New-Object SamariumShot+RECT
+    [SamariumShot]::GetWindowRect($h, [ref]$r) | Out-Null
     $bmp = New-Object System.Drawing.Bitmap ([Math]::Max(1,$r.Right-$r.Left)), ([Math]::Max(1,$r.Bottom-$r.Top))
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $hdc = $g.GetHdc()
-    [AetherShot]::PrintWindow($h, $hdc, 2) | Out-Null
+    [SamariumShot]::PrintWindow($h, $hdc, 2) | Out-Null
     $g.ReleaseHdc($hdc); $g.Dispose()
     $bmp.Save('{file_str}', [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
 }}"#
@@ -1211,7 +1242,7 @@ if ($h -ne [IntPtr]::Zero) {{
                 .output();
 
             let msg = if res.map(|o| o.status.success()).unwrap_or(false) && file.exists() {
-                format!("Screenshot saved to Pictures\\Aether\\aether_{ts}.png")
+                format!("Screenshot saved to Pictures\\Samarium\\samarium_{ts}.png")
             } else {
                 "Screenshot failed".to_string()
             };
@@ -1230,7 +1261,7 @@ if ($h -ne [IntPtr]::Zero) {{
                 r#"Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices;
-public class AetherClipShot {{
+public class SamariumClipShot {{
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [StructLayout(LayoutKind.Sequential)] public struct RECT {{ public int Left, Top, Right, Bottom; }}
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc f, IntPtr l);
@@ -1254,14 +1285,14 @@ public class AetherClipShot {{
     }}
 }}
 "@
-$h = [AetherClipShot]::Find({pid})
+$h = [SamariumClipShot]::Find({pid})
 if ($h -ne [IntPtr]::Zero) {{
-    $r = New-Object AetherClipShot+RECT
-    [AetherClipShot]::GetWindowRect($h, [ref]$r) | Out-Null
+    $r = New-Object SamariumClipShot+RECT
+    [SamariumClipShot]::GetWindowRect($h, [ref]$r) | Out-Null
     $bmp = New-Object System.Drawing.Bitmap ([Math]::Max(1,$r.Right-$r.Left)), ([Math]::Max(1,$r.Bottom-$r.Top))
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $hdc = $g.GetHdc()
-    [AetherClipShot]::PrintWindow($h, $hdc, 2) | Out-Null
+    [SamariumClipShot]::PrintWindow($h, $hdc, 2) | Out-Null
     $g.ReleaseHdc($hdc); $g.Dispose()
     [System.Windows.Forms.Clipboard]::SetImage($bmp); $bmp.Dispose()
 }}"#
@@ -1332,7 +1363,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     tab_id,
                     request_id,
                     url,
-                    error: "Blocked by Aether Ad & Tracker Shield.".to_string(),
+                    error: "Blocked by Samarium Ad & Tracker Shield.".to_string(),
                 });
                 egui_ctx.request_repaint();
                 return;
@@ -1974,7 +2005,7 @@ if ($h -ne [IntPtr]::Zero) {{
             }
         }
         if open_tasks {
-            self.open_new_tab("aether://tasks".to_string(), false, ctx);
+            self.open_new_tab("samarium://tasks".to_string(), false, ctx);
         }
         if zoom_reset {
             self.adjust_active_zoom(0, true, ctx);
@@ -1982,13 +2013,13 @@ if ($h -ne [IntPtr]::Zero) {{
             self.adjust_active_zoom(zoom_delta, false, ctx);
         }
         if open_dl {
-            self.open_new_tab("aether://downloads".to_string(), false, ctx);
+            self.open_new_tab("samarium://downloads".to_string(), false, ctx);
         }
         if new_tab {
-            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+            self.open_new_tab("samarium://newtab".to_string(), false, ctx);
         }
         if new_private {
-            self.open_new_tab("aether://newtab".to_string(), true, ctx);
+            self.open_new_tab("samarium://newtab".to_string(), true, ctx);
         }
         if toggle_split {
             self.toggle_split_screen(ctx);
@@ -2017,10 +2048,10 @@ if ($h -ne [IntPtr]::Zero) {{
             self.go_forward(ctx);
         }
         if open_hist {
-            self.open_new_tab("aether://history".to_string(), false, ctx);
+            self.open_new_tab("samarium://history".to_string(), false, ctx);
         }
         if open_bm {
-            self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
+            self.open_new_tab("samarium://bookmarks".to_string(), false, ctx);
         }
         if vim_scroll != 0.0 {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -2077,7 +2108,7 @@ if ($h -ne [IntPtr]::Zero) {{
         self.omnibox_items.clear();
         self.inline_autocomplete = None;
 
-        if q.len() < 2 || q.starts_with("aether://") {
+        if q.len() < 2 || q.starts_with("samarium://") {
             return;
         }
 
@@ -2147,7 +2178,7 @@ if ($h -ne [IntPtr]::Zero) {{
     fn ensure_favicons(&mut self, ctx: &egui::Context) {
         let mut to_fetch = Vec::new();
         for tab in &self.tabs {
-            if tab.url.starts_with("aether://") {
+            if tab.url.starts_with("samarium://") {
                 continue;
             }
             let domain = domain_from_url(&tab.url);
@@ -2208,7 +2239,7 @@ if ($h -ne [IntPtr]::Zero) {{
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
 
-                    // Far-left real Aether app logo + "Aether" wordmark (draggable!)
+                    // Far-left real Samarium app logo + "Samarium" wordmark (draggable!)
                     let brand_resp = ui
                         .horizontal(|ui| {
                             if let Some(tex) = &self.app_logo_tex {
@@ -2221,7 +2252,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     .inner_margin(Margin::symmetric(5, 2))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new("Æ")
+                                            RichText::new("Sm")
                                                 .strong()
                                                 .size(12.0)
                                                 .color(if active_private { p.private_accent } else { p.text }),
@@ -2229,7 +2260,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     });
                             }
                             ui.label(
-                                RichText::new(if active_private { "Aether · Private" } else { "Aether" })
+                                RichText::new(if active_private { "Samarium · Private" } else { "Samarium" })
                                     .strong()
                                     .size(13.0)
                                     .color(p.text),
@@ -2249,12 +2280,21 @@ if ($h -ne [IntPtr]::Zero) {{
                         ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                     }
 
-                    // Compute centered omnibox width (~56% of window width)
+                    // Compute centered omnibox width while always reserving clean space for
+                    // right-side Extensions, Utility pills, and evenly spaced Windows controls.
                     let total_w = bar_rect.width();
-                    let pill_w = (total_w * 0.56).clamp(420.0, 780.0);
                     let nav_block_w = 56.0;
                     let left_used = ui.cursor().min.x - bar_rect.min.x;
-                    let target_start = ((total_w - (pill_w + nav_block_w)) * 0.5).max(left_used + 12.0);
+                    let right_reserved = if self.settings.show_extensions_bar {
+                        276.0
+                    } else {
+                        204.0
+                    };
+                    let max_pill_w = (total_w - left_used - nav_block_w - right_reserved - 24.0).max(260.0);
+                    let pill_w = (total_w * 0.50).clamp(260.0, 740.0).min(max_pill_w);
+                    let ideal_start = (total_w - (pill_w + nav_block_w)) * 0.5;
+                    let max_start = (total_w - right_reserved - (pill_w + nav_block_w)).max(left_used + 8.0);
+                    let target_start = ideal_start.min(max_start).max(left_used + 12.0);
                     let spacer = (target_start - left_used).max(8.0);
 
                     // Draggable empty left spacer (never overlaps URL bar!)
@@ -2302,7 +2342,7 @@ if ($h -ne [IntPtr]::Zero) {{
 
                                 // Subtle security lock / live blocked-ad shield trigger
                                 let active_blocked = self.tabs[self.active_tab].blocked_count;
-                                let lock_str = if active_url.starts_with("aether://") {
+                                let lock_str = if active_url.starts_with("samarium://") {
                                     "⚙".to_string()
                                 } else if active_blocked > 0 {
                                     format!("🛡 {active_blocked}")
@@ -2324,7 +2364,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                         "Site Shield ({active_blocked} blocked) & Permissions"
                                     ))
                                     .clicked()
-                                    && !active_url.starts_with("aether://")
+                                    && !active_url.starts_with("samarium://")
                                 {
                                     self.show_site_popover = !self.show_site_popover;
                                 }
@@ -2372,7 +2412,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     let q = self.address_input.trim().to_string();
                                     if self.settings.search_suggestions_enabled
                                         && q.len() >= 2
-                                        && !q.starts_with("aether://")
+                                        && !q.starts_with("samarium://")
                                     {
                                         self.show_suggestions = true;
                                         self.last_typed_at = Some(Instant::now());
@@ -2472,7 +2512,7 @@ if ($h -ne [IntPtr]::Zero) {{
 
                                     // Per-site zoom badge (click to reset to 100%)
                                     let site_zoom = self.active_site_zoom();
-                                    if site_zoom != 100 && !active_url.starts_with("aether://") {
+                                    if site_zoom != 100 && !active_url.starts_with("samarium://") {
                                         if pill_chip(ui, &format!("{site_zoom}%"), p, false)
                                             .on_hover_text("Click to reset zoom to 100% (Ctrl+0)")
                                             .clicked()
@@ -2482,7 +2522,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     }
 
                                     // Bitwarden Vault 1-click Autofill chip when a saved login matches this domain
-                                    if !active_url.starts_with("aether://") {
+                                    if !active_url.starts_with("samarium://") {
                                         let dom = domain_from_url(&active_url);
                                         let matched_cred = self.storage.as_ref().and_then(|s| {
                                             s.list_vault_entries().ok()?.into_iter().find(|e| {
@@ -2659,7 +2699,7 @@ if ($h -ne [IntPtr]::Zero) {{
                         .show(ui, |ui| {
                             ui.horizontal_centered(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
-                                let dl_active = active_url == "aether://downloads";
+                                let dl_active = active_url == "samarium://downloads";
                                 let (dl_rect, dl_resp) =
                                     ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
                                 if dl_active {
@@ -2688,7 +2728,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                 }
                                 self.downloads_btn_rect = dl_rect;
 
-                                let cfg_active = active_url == "aether://settings";
+                                let cfg_active = active_url == "samarium://settings";
                                 let (cfg_rect, cfg_resp) =
                                     ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
                                 if cfg_active {
@@ -2707,10 +2747,13 @@ if ($h -ne [IntPtr]::Zero) {{
                                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                                 }
                                 if cfg_resp.on_hover_text("Settings").clicked() {
-                                    self.open_new_tab("aether://settings".to_string(), false, ctx);
+                                    self.open_new_tab("samarium://settings".to_string(), false, ctx);
                                 }
                             });
                         });
+
+                    // Clean breathing gap before far-right minimalist Windows controls
+                    ui.add_space(6.0);
 
                     // Far-right minimalist vector Windows controls + draggable right spacer
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2733,7 +2776,7 @@ if ($h -ne [IntPtr]::Zero) {{
                         // Built-in Auto-Updater notification pill (#20)
                         if let Some(upd) = self.available_update.clone() {
                             if pill_chip(ui, &format!("↑ v{}", upd.latest_version), p, true)
-                                .on_hover_text(format!("Update Aether v{} ready — Click to open release", upd.latest_version))
+                                .on_hover_text(format!("Update Samarium v{} ready — Click to open release", upd.latest_version))
                                 .clicked()
                             {
                                 self.open_new_tab(upd.release_url, false, ctx);
@@ -2813,7 +2856,7 @@ if ($h -ne [IntPtr]::Zero) {{
                         self.close_tab(i);
                     }
                     if open_new {
-                        self.open_new_tab("aether://newtab".to_string(), false, ctx);
+                        self.open_new_tab("samarium://newtab".to_string(), false, ctx);
                     }
                 });
         }
@@ -2852,9 +2895,9 @@ if ($h -ne [IntPtr]::Zero) {{
                 ui.horizontal_centered(|ui| {
                     let brand_color = if active_private { p.private_accent } else { p.accent };
                     let brand_text = if active_private {
-                        "◆  Aether  •  Private"
+                        "◆  Samarium  •  Private"
                     } else {
-                        "◆  Aether"
+                        "◆  Samarium"
                     };
                     Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(
@@ -2904,7 +2947,7 @@ if ($h -ne [IntPtr]::Zero) {{
                         .on_hover_text("Manage or switch browser profiles in Settings")
                         .clicked()
                     {
-                        self.open_new_tab("aether://settings".to_string(), false, ctx);
+                        self.open_new_tab("samarium://settings".to_string(), false, ctx);
                     }
 
                     // 1-click Free RAM button in titlebar
@@ -3004,7 +3047,7 @@ if ($h -ne [IntPtr]::Zero) {{
                             self.close_tab(i);
                         }
                         if open_new {
-                            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+                            self.open_new_tab("samarium://newtab".to_string(), false, ctx);
                         }
                     }
 
@@ -3028,7 +3071,7 @@ if ($h -ne [IntPtr]::Zero) {{
                         // Built-in Auto-Updater notification pill (#20)
                         if let Some(upd) = self.available_update.clone() {
                             if pill_chip(ui, &format!("↑ v{}", upd.latest_version), p, true)
-                                .on_hover_text(format!("Update Aether v{} ready — Click to open release", upd.latest_version))
+                                .on_hover_text(format!("Update Samarium v{} ready — Click to open release", upd.latest_version))
                                 .clicked()
                             {
                                 self.open_new_tab(upd.release_url, false, ctx);
@@ -3073,7 +3116,7 @@ if ($h -ne [IntPtr]::Zero) {{
                         self.reload_active(ctx);
                     }
                     if icon_button(ui, "⌂", 14.5, p, false, "New Tab").clicked() {
-                        self.navigate_active("aether://newtab", ctx);
+                        self.navigate_active("samarium://newtab", ctx);
                     }
 
                     ui.add_space(6.0);
@@ -3102,7 +3145,7 @@ if ($h -ne [IntPtr]::Zero) {{
                         .show(ui, |ui| {
                             ui.set_width(pill_width);
                             ui.horizontal_centered(|ui| {
-                                let shield_label = if active_url.starts_with("aether://") {
+                                let shield_label = if active_url.starts_with("samarium://") {
                                     "◆"
                                 } else if active_url.starts_with("https://") {
                                     "🔒"
@@ -3118,7 +3161,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     "Site Permissions & Privacy Shield",
                                 )
                                 .clicked()
-                                    && !active_url.starts_with("aether://")
+                                    && !active_url.starts_with("samarium://")
                                 {
                                     self.show_site_popover = !self.show_site_popover;
                                 }
@@ -3140,7 +3183,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     let q = self.address_input.trim().to_string();
                                     if self.settings.search_suggestions_enabled
                                         && q.len() >= 2
-                                        && !q.starts_with("aether://")
+                                        && !q.starts_with("samarium://")
                                     {
                                         self.show_suggestions = true;
                                         self.last_typed_at = Some(Instant::now());
@@ -3220,13 +3263,13 @@ if ($h -ne [IntPtr]::Zero) {{
                                 }
 
                                 // Reader Mode toggle inside URL pill
-                                if !active_url.starts_with("aether://") {
+                                if !active_url.starts_with("samarium://") {
                                     if icon_button(ui, "📖", 13.0, p, active_reader, "Toggle Reader Mode (Alt+R)").clicked() {
                                         self.tabs[self.active_tab].reader_mode = !active_reader;
                                     }
                                 }
 
-                                if self.settings.adblock_enabled && !active_url.starts_with("aether://") {
+                                if self.settings.adblock_enabled && !active_url.starts_with("samarium://") {
                                     let shield_txt = if active_blocked > 0 {
                                         format!("🛡 {active_blocked}")
                                     } else {
@@ -3249,7 +3292,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     }
                                 }
 
-                                if !active_url.starts_with("aether://") {
+                                if !active_url.starts_with("samarium://") {
                                     let is_bm = self
                                         .storage
                                         .as_ref()
@@ -3308,7 +3351,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     }
                     // Private Tab
                     if icon_button(ui, "🕵", 13.5, p, false, "New Private Tab (Ctrl+Shift+N)").clicked() {
-                        self.open_new_tab("aether://newtab".to_string(), true, ctx);
+                        self.open_new_tab("samarium://newtab".to_string(), true, ctx);
                     }
                     // Theme cycler
                     if icon_button(
@@ -3325,7 +3368,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     }
                     // Settings
                     if icon_button(ui, "⚙", 14.0, p, false, "Settings").clicked() {
-                        self.open_new_tab("aether://settings".to_string(), false, ctx);
+                        self.open_new_tab("samarium://settings".to_string(), false, ctx);
                     }
                 });
             });
@@ -3358,7 +3401,7 @@ if ($h -ne [IntPtr]::Zero) {{
 
             // Smooth 240ms eased slide + train-track animation (52px <-> 234px)
             let raw_t = ctx.animate_bool_with_time(
-                egui::Id::new("aether_sidebar_slide_anim"),
+                egui::Id::new("samarium_sidebar_slide_anim"),
                 self.sidebar_hovered,
                 0.24,
             );
@@ -3548,7 +3591,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     // Favicon locked at exact center of the 52px rail (x = +26.0, same Y always)
                     let badge_center = Pos2::new(drawer_rect.min.x + 26.0, tile_rect.center().y);
                     let domain = domain_from_url(&tab.url);
-                    if !tab.url.starts_with("aether://") {
+                    if !tab.url.starts_with("samarium://") {
                         if let Some(tex) = self.favicons.get(&domain) {
                             let img_rect =
                                 Rect::from_center_size(badge_center, Vec2::new(18.0, 18.0));
@@ -3815,7 +3858,7 @@ if ($h -ne [IntPtr]::Zero) {{
             }
         }
         if open_new_tab_clicked {
-            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+            self.open_new_tab("samarium://newtab".to_string(), false, ctx);
         }
         if let Some(i) = select_idx {
             self.select_tab(i, ctx);
@@ -4031,7 +4074,7 @@ if ($h -ne [IntPtr]::Zero) {{
             1.0,
             "Bookmarks (Ctrl+B)",
         ) {
-            self.open_new_tab("aether://bookmarks".to_string(), false, ctx);
+            self.open_new_tab("samarium://bookmarks".to_string(), false, ctx);
         }
 
         // Train Car 2 (tail): + New Tab — follows Car 1's exact path around the corner
@@ -4046,7 +4089,7 @@ if ($h -ne [IntPtr]::Zero) {{
             1.0,
             "New Tab (Ctrl+T)",
         ) {
-            self.open_new_tab("aether://newtab".to_string(), false, ctx);
+            self.open_new_tab("samarium://newtab".to_string(), false, ctx);
         }
 
         // History quick-dock icon fades in cleanly to the right once expanded
@@ -4062,7 +4105,7 @@ if ($h -ne [IntPtr]::Zero) {{
                 extra_a,
                 "History (Ctrl+H)",
             ) {
-                self.open_new_tab("aether://history".to_string(), false, ctx);
+                self.open_new_tab("samarium://history".to_string(), false, ctx);
             }
         }
 
@@ -4250,7 +4293,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     self.active_viewport_rect = ui.max_rect();
                 }
                 let url = self.tabs[tab_idx].url.clone();
-                if url.starts_with("aether://") {
+                if url.starts_with("samarium://") {
                     clicked_nav = self.render_internal_page(ui, &url, ctx);
                     return;
                 }
@@ -4402,7 +4445,7 @@ if ($h -ne [IntPtr]::Zero) {{
             return;
         }
         let active_url = self.tabs[self.active_tab].url.clone();
-        if active_url.starts_with("aether://") {
+        if active_url.starts_with("samarium://") {
             self.show_site_popover = false;
             return;
         }
@@ -4488,7 +4531,7 @@ if ($h -ne [IntPtr]::Zero) {{
         let mut open_manager = false;
         let mut toggle_id: Option<String> = None;
 
-        egui::Area::new(egui::Id::new("aether_extensions_popover"))
+        egui::Area::new(egui::Id::new("samarium_extensions_popover"))
             .fixed_pos(Pos2::new(anchor_x, 48.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
@@ -4600,7 +4643,7 @@ if ($h -ne [IntPtr]::Zero) {{
             self.plugin_host.toggle_plugin(&id);
         }
         if open_manager {
-            self.open_new_tab("aether://plugins".to_string(), false, ctx);
+            self.open_new_tab("samarium://plugins".to_string(), false, ctx);
         }
         if close_pop || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.show_extensions_popover = false;
@@ -4621,18 +4664,18 @@ if ($h -ne [IntPtr]::Zero) {{
         let port = self.mcp_handle.port;
         let exe_path = std::env::current_exe()
             .map(|pb| pb.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "aether.exe".to_string());
-        let claude_cmd = format!("claude mcp add --transport http aether http://127.0.0.1:{port}/mcp");
-        let codex_cmd = format!("codex mcp add aether -- \"{exe_path}\" --mcp-stdio");
+            .unwrap_or_else(|_| "samarium.exe".to_string());
+        let claude_cmd = format!("claude mcp add --transport http samarium http://127.0.0.1:{port}/mcp");
+        let codex_cmd = format!("codex mcp add samarium -- \"{exe_path}\" --mcp-stdio");
         let json_cfg = format!(
-            "{{\n  \"mcpServers\": {{\n    \"aether\": {{\n      \"command\": \"{}\",\n      \"args\": [\"--mcp-stdio\"]\n    }}\n  }}\n}}",
+            "{{\n  \"mcpServers\": {{\n    \"samarium\": {{\n      \"command\": \"{}\",\n      \"args\": [\"--mcp-stdio\"]\n    }}\n  }}\n}}",
             exe_path.replace('\\', "\\\\")
         );
 
         let mut close_pop = false;
         let mut copied_toast: Option<String> = None;
 
-        egui::Area::new(egui::Id::new("aether_mcp_popover"))
+        egui::Area::new(egui::Id::new("samarium_mcp_popover"))
             .fixed_pos(Pos2::new(anchor_x, 48.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
@@ -4667,7 +4710,7 @@ if ($h -ne [IntPtr]::Zero) {{
                         });
                         ui.label(
                             RichText::new(format!(
-                                "Connect Claude Code, Codex, Cursor, Windsurf, Claude Desktop & Antigravity\nHTTP: http://127.0.0.1:{port}/mcp  •  Stdio: aether.exe --mcp-stdio"
+                                "Connect Claude Code, Codex, Cursor, Windsurf, Claude Desktop & Antigravity\nHTTP: http://127.0.0.1:{port}/mcp  •  Stdio: samarium.exe --mcp-stdio"
                             ))
                             .size(11.0)
                             .color(p.text_muted),
@@ -4723,7 +4766,7 @@ if ($h -ne [IntPtr]::Zero) {{
         let mut close_find = false;
         let mut trigger_find: Option<bool> = None;
 
-        egui::TopBottomPanel::top("aether_find_bar")
+        egui::TopBottomPanel::top("samarium_find_bar")
             .exact_height(36.0)
             .frame(
                 Frame::new()
@@ -4791,7 +4834,7 @@ if ($h -ne [IntPtr]::Zero) {{
         let mut close_pop = false;
         let mut open_all = false;
 
-        egui::Area::new(egui::Id::new("aether_downloads_popover"))
+        egui::Area::new(egui::Id::new("samarium_downloads_popover"))
             .fixed_pos(Pos2::new(anchor_x, 48.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
@@ -4870,7 +4913,7 @@ if ($h -ne [IntPtr]::Zero) {{
             });
 
         if open_all {
-            self.open_new_tab("aether://downloads".to_string(), false, ctx);
+            self.open_new_tab("samarium://downloads".to_string(), false, ctx);
         }
         if close_pop || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.show_downloads_popover = false;
@@ -4888,7 +4931,7 @@ if ($h -ne [IntPtr]::Zero) {{
         let mut copy_clip = false;
         let mut open_folder = false;
 
-        egui::Area::new(egui::Id::new("aether_screenshot_popover"))
+        egui::Area::new(egui::Id::new("samarium_screenshot_popover"))
             .fixed_pos(Pos2::new((screen.width() * 0.5 - 140.0).max(20.0), 54.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
@@ -4911,7 +4954,7 @@ if ($h -ne [IntPtr]::Zero) {{
                             });
                         });
                         ui.add_space(8.0);
-                        if pill_chip(ui, "Save Window PNG (Pictures\\Aether)", p, true).clicked() {
+                        if pill_chip(ui, "Save Window PNG (Pictures\\Samarium)", p, true).clicked() {
                             save_png = true;
                             close_pop = true;
                         }
@@ -4941,7 +4984,7 @@ if ($h -ne [IntPtr]::Zero) {{
             let pics = directories::UserDirs::new()
                 .and_then(|u| u.picture_dir().map(|p| p.to_path_buf()))
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join("Aether");
+                .join("Samarium");
             let _ = std::fs::create_dir_all(&pics);
             let _ = std::process::Command::new("explorer").arg(pics).spawn();
         }
@@ -4969,11 +5012,11 @@ if ($h -ne [IntPtr]::Zero) {{
             ("Toggle Ad & Tracker Blocker".into(), if self.settings.adblock_enabled { "On" } else { "Off" }.into(), CommandAction::ToggleAdBlock),
             ("Switch Tab Bar (Left / Top)".into(), "Layout".into(), CommandAction::ToggleTabPosition),
             ("Cycle Theme".into(), self.settings.theme.name().into(), CommandAction::CycleTheme),
-            ("Open Downloads".into(), "Ctrl+J".into(), CommandAction::OpenUrl("aether://downloads".into())),
-            ("Open Plugins & User Scripts".into(), "Extensions".into(), CommandAction::OpenUrl("aether://plugins".into())),
-            ("Open History".into(), "Ctrl+H".into(), CommandAction::OpenUrl("aether://history".into())),
-            ("Open Bookmarks".into(), "Ctrl+B".into(), CommandAction::OpenUrl("aether://bookmarks".into())),
-            ("Open Settings".into(), "Preferences".into(), CommandAction::OpenUrl("aether://settings".into())),
+            ("Open Downloads".into(), "Ctrl+J".into(), CommandAction::OpenUrl("samarium://downloads".into())),
+            ("Open Plugins & User Scripts".into(), "Extensions".into(), CommandAction::OpenUrl("samarium://plugins".into())),
+            ("Open History".into(), "Ctrl+H".into(), CommandAction::OpenUrl("samarium://history".into())),
+            ("Open Bookmarks".into(), "Ctrl+B".into(), CommandAction::OpenUrl("samarium://bookmarks".into())),
+            ("Open Settings".into(), "Preferences".into(), CommandAction::OpenUrl("samarium://settings".into())),
         ];
 
         for ws in &self.workspaces {
@@ -5078,8 +5121,8 @@ if ($h -ne [IntPtr]::Zero) {{
                 self.show_command_palette = false;
                 match action {
                     CommandAction::SwitchTab(i) => self.select_tab(i, ctx),
-                    CommandAction::NewTab => self.open_new_tab("aether://newtab".into(), false, ctx),
-                    CommandAction::NewPrivateTab => self.open_new_tab("aether://newtab".into(), true, ctx),
+                    CommandAction::NewTab => self.open_new_tab("samarium://newtab".into(), false, ctx),
+                    CommandAction::NewPrivateTab => self.open_new_tab("samarium://newtab".into(), true, ctx),
                     CommandAction::ToggleSplitScreen => self.toggle_split_screen(ctx),
                     CommandAction::ToggleDevTools => self.devtools.open = !self.devtools.open,
                     CommandAction::ToggleGemini => {
@@ -5127,7 +5170,7 @@ if ($h -ne [IntPtr]::Zero) {{
             if typed_at.elapsed().as_millis() >= 180 {
                 self.last_typed_at = None;
                 let q = self.address_input.trim().to_string();
-                if q.len() >= 2 && q != self.last_suggest_query && !q.starts_with("aether://") {
+                if q.len() >= 2 && q != self.last_suggest_query && !q.starts_with("samarium://") {
                     self.last_suggest_query = q.clone();
                     self.suggest_request_id += 1;
                     let req_id = self.suggest_request_id;
@@ -5149,12 +5192,18 @@ if ($h -ne [IntPtr]::Zero) {{
             }
         }
 
+        if ctx.input(|i| i.key_pressed(Key::Escape)) || self.show_command_palette {
+            self.show_suggestions = false;
+            self.selected_suggestion = None;
+            return;
+        }
+
         if !self.show_suggestions || self.address_bar_rect == Rect::NOTHING {
             return;
         }
 
         let q = self.address_input.trim();
-        if q.len() < 2 || self.omnibox_items.is_empty() {
+        if q.len() < 2 || q.starts_with("samarium://") || self.omnibox_items.is_empty() {
             return;
         }
 
@@ -5373,7 +5422,7 @@ if ($h -ne [IntPtr]::Zero) {{
         }
         if let Some((msg, _)) = &self.toast {
             let p = self.palette();
-            egui::Area::new(egui::Id::new("aether_toast"))
+            egui::Area::new(egui::Id::new("samarium_toast"))
                 .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-18.0, -18.0))
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
@@ -5399,14 +5448,14 @@ if ($h -ne [IntPtr]::Zero) {{
         let p = self.palette();
 
         match page {
-            "aether://newtab" => {
+            "samarium://newtab" => {
                 if self.settings.new_tab_mode == NewTabMode::Blank {
                     return None;
                 }
                 ScrollArea::vertical().show(ui, |ui| {
                     ui.add_space(90.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("◆  AETHER").size(36.0).strong().color(p.text));
+                        ui.label(RichText::new("◆  SAMARIUM").size(36.0).strong().color(p.text));
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(format!(
@@ -5532,7 +5581,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     });
                 });
             }
-            "aether://downloads" => {
+            "samarium://downloads" => {
                 ScrollArea::vertical().show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
                         ui.label(RichText::new("Download Manager").size(22.0).strong().color(p.text));
@@ -5584,7 +5633,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     });
                 });
             }
-            "aether://plugins" => {
+            "samarium://plugins" => {
                 ScrollArea::vertical().show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
                         ui.label(RichText::new("Plugins & Custom User Scripts").size(22.0).strong().color(p.text));
@@ -5686,7 +5735,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     });
                 });
             }
-            "aether://history" => {
+            "samarium://history" => {
                 ScrollArea::vertical().show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -5728,7 +5777,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     });
                 });
             }
-            "aether://bookmarks" => {
+            "samarium://bookmarks" => {
                 ScrollArea::vertical().show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
                         ui.label(RichText::new("Bookmarks").size(22.0).strong().color(p.text));
@@ -5765,13 +5814,13 @@ if ($h -ne [IntPtr]::Zero) {{
                     });
                 });
             }
-            "aether://tasks" => {
+            "samarium://tasks" => {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(32)).show(ui, |ui| {
                         ui.set_max_width(820.0);
                         let ram_mb = get_process_memory_mb();
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Aether Task Manager").size(22.0).strong().color(p.text));
+                            ui.label(RichText::new("Samarium Task Manager").size(22.0).strong().color(p.text));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if pill_chip(ui, "Free RAM Now", p, true).clicked() {
                                     self.hibernate_inactive_tabs();
@@ -5780,7 +5829,7 @@ if ($h -ne [IntPtr]::Zero) {{
                         });
                         ui.label(
                             RichText::new(format!(
-                                "Aether Shell RAM: {:.1} MB  •  Open Tabs: {}  •  Live WebView2 Instances: {} (max 2)  •  Total Ads Blocked: {}",
+                                "Samarium Shell RAM: {:.1} MB  •  Open Tabs: {}  •  Live WebView2 Instances: {} (max 2)  •  Total Ads Blocked: {}",
                                 ram_mb,
                                 self.tabs.len(),
                                 self.webview_host.live_count(),
@@ -5854,7 +5903,7 @@ if ($h -ne [IntPtr]::Zero) {{
                     });
                 });
             }
-            "aether://settings" => {
+            "samarium://settings" => {
                 self.render_settings_page(ui, ctx, &mut nav);
             }
             _ => {}
@@ -6042,7 +6091,7 @@ if ($h -ne [IntPtr]::Zero) {{
                             ui.label(RichText::new("Startup behavior, default search engine, downloads, and language.").size(12.5).color(p.text_muted));
                             ui.add_space(16.0);
 
-                            section_card(ui, "ON STARTUP & NEW TAB", "Choose what opens when Aether launches or when you press Ctrl+T.", &mut |ui| {
+                            section_card(ui, "ON STARTUP & NEW TAB", "Choose what opens when Samarium launches or when you press Ctrl+T.", &mut |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new("On Startup:").strong());
                                     changed |= ui.selectable_value(&mut self.settings.startup_mode, StartupMode::RestoreSession, "Continue where you left off").changed();
@@ -6110,7 +6159,7 @@ if ($h -ne [IntPtr]::Zero) {{
 
                         SettingsTab::Appearance => {
                             ui.label(RichText::new("Appearance").size(22.0).strong().color(p.text));
-                            ui.label(RichText::new("Customize Aether's Precision Carbon theme, sidebar behavior, toolbar, and typography.").size(12.5).color(p.text_muted));
+                            ui.label(RichText::new("Customize Samarium's Precision Carbon theme, sidebar behavior, toolbar, and typography.").size(12.5).color(p.text_muted));
                             ui.add_space(16.0);
 
                             section_card(ui, "THEME PRESET", "Instant visual themes applied across all panels and internal pages.", &mut |ui| {
@@ -6219,7 +6268,7 @@ if ($h -ne [IntPtr]::Zero) {{
                             ui.label(RichText::new("Dual-mode rendering engine, aggressive RAM savings, and DirectX 12 hardware settings.").size(12.5).color(p.text_muted));
                             ui.add_space(16.0);
 
-                            section_card(ui, "RENDERING ENGINE (DUAL-MODE)", "Switch between full-compatibility WebView2 and Aether's ultra-light pure-Rust engine.", &mut |ui| {
+                            section_card(ui, "RENDERING ENGINE (DUAL-MODE)", "Switch between full-compatibility WebView2 and Samarium's ultra-light pure-Rust engine.", &mut |ui| {
                                 changed |= ui.checkbox(&mut self.settings.default_engine_webview2, "Use WebView2 as the default rendering engine (switch any tab to Rust anytime)").changed();
                                 ui.add_space(6.0);
                                 changed |= ui.checkbox(&mut self.settings.auto_webview2, "Auto-activate WebView2 for YouTube, Gmail, Discord, GitHub, Figma & heavy web apps").changed();
@@ -6326,7 +6375,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                 }
                             });
 
-                            section_card(ui, "UNIVERSAL MCP SERVER (HTTP + STDIO)", "Allow any MCP-compatible AI agent to inspect tabs, read pages, and control Aether.", &mut |ui| {
+                            section_card(ui, "UNIVERSAL MCP SERVER (HTTP + STDIO)", "Allow any MCP-compatible AI agent to inspect tabs, read pages, and control Samarium.", &mut |ui| {
                                 ui.horizontal(|ui| {
                                     changed |= ui.checkbox(&mut self.settings.mcp_enabled, "Enable Local MCP Control Server").changed();
                                     ui.add_space(12.0);
@@ -6344,11 +6393,11 @@ if ($h -ne [IntPtr]::Zero) {{
                                 let port = self.mcp_handle.port;
                                 let exe_path = std::env::current_exe()
                                     .map(|pb| pb.to_string_lossy().to_string())
-                                    .unwrap_or_else(|_| "aether.exe".to_string());
-                                let claude_cmd = format!("claude mcp add --transport http aether http://127.0.0.1:{port}/mcp");
-                                let codex_cmd = format!("codex mcp add aether -- \"{exe_path}\" --mcp-stdio");
+                                    .unwrap_or_else(|_| "samarium.exe".to_string());
+                                let claude_cmd = format!("claude mcp add --transport http samarium http://127.0.0.1:{port}/mcp");
+                                let codex_cmd = format!("codex mcp add samarium -- \"{exe_path}\" --mcp-stdio");
                                 let json_cfg = format!(
-                                    "{{\n  \"mcpServers\": {{\n    \"aether\": {{\n      \"command\": \"{}\",\n      \"args\": [\"--mcp-stdio\"]\n    }}\n  }}\n}}",
+                                    "{{\n  \"mcpServers\": {{\n    \"samarium\": {{\n      \"command\": \"{}\",\n      \"args\": [\"--mcp-stdio\"]\n    }}\n  }}\n}}",
                                     exe_path.replace('\\', "\\\\")
                                 );
                                 for (label, cmd) in [
@@ -6409,7 +6458,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                         if self.sync_passphrase.trim().is_empty() {
                                             self.show_toast("Enter a sync passphrase first");
                                         } else if let Some(store) = &self.storage {
-                                            let path = PathBuf::from(&self.settings.sync_folder).join("aether_sync.enc");
+                                            let path = PathBuf::from(&self.settings.sync_folder).join("samarium_sync.enc");
                                             match export_encrypted_sync(store, &self.workspaces, &self.sync_passphrase, &path) {
                                                 Ok(n) => self.show_toast(format!("Encrypted {n} items to {}", path.display())),
                                                 Err(e) => self.show_toast(format!("Sync export failed: {e}")),
@@ -6420,7 +6469,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                         if self.sync_passphrase.trim().is_empty() {
                                             self.show_toast("Enter a sync passphrase first");
                                         } else if let Some(store) = &self.storage {
-                                            let path = PathBuf::from(&self.settings.sync_folder).join("aether_sync.enc");
+                                            let path = PathBuf::from(&self.settings.sync_folder).join("samarium_sync.enc");
                                             match import_encrypted_sync(store, &self.sync_passphrase, &path) {
                                                 Ok(bundle) => {
                                                     self.workspaces = bundle.workspaces;
@@ -6462,12 +6511,12 @@ if ($h -ne [IntPtr]::Zero) {{
                                     ("Ctrl + Shift + T", "Reopen last closed tab"),
                                     ("Ctrl + F", "Find in page with match counter"),
                                     ("Ctrl + / - / 0", "Zoom in / Zoom out / Reset zoom (per-site)"),
-                                    ("Shift + Esc", "Open Aether Task Manager (RAM & Tabs)"),
+                                    ("Shift + Esc", "Open Samarium Task Manager (RAM & Tabs)"),
                                     ("Ctrl + Shift + N", "Open Private (Incognito) tab"),
                                     ("Ctrl + \\", "Toggle Split-Screen side-by-side view"),
                                     ("F12 / Ctrl + Shift + I", "Toggle DevTools (DOM, Console, Network, JSON)"),
                                     ("Alt + R", "Toggle Reader Mode"),
-                                    ("Ctrl + Shift + S", "Capture Window Screenshot to Pictures\\Aether\\"),
+                                    ("Ctrl + Shift + S", "Capture Window Screenshot to Pictures\\Samarium\\"),
                                     ("Ctrl + H / B / J", "Open History / Bookmarks / Downloads"),
                                 ] {
                                     ui.horizontal(|ui| {
@@ -6486,7 +6535,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                 }
                             });
 
-                            section_card(ui, "ABOUT AETHER BROWSER", "Pure-Rust desktop browser for Windows.", &mut |ui| {
+                            section_card(ui, "ABOUT SAMARIUM BROWSER", "Pure-Rust desktop browser for Windows.", &mut |ui| {
                                 ui.horizontal(|ui| {
                                     if let Some(tex) = &self.app_logo_tex {
                                         ui.image((tex.id(), Vec2::new(40.0, 40.0)));
@@ -6494,7 +6543,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                     }
                                     ui.vertical(|ui| {
                                         ui.label(
-                                            RichText::new(format!("Aether Browser v{}", env!("CARGO_PKG_VERSION")))
+                                            RichText::new(format!("Samarium Browser v{}", env!("CARGO_PKG_VERSION")))
                                                 .strong()
                                                 .size(15.0)
                                                 .color(p.text),
@@ -6514,7 +6563,7 @@ if ($h -ne [IntPtr]::Zero) {{
                                         *nav = Some("https://github.com/FaridBairamli/aether-browser/releases".to_string());
                                     }
                                     if pill_chip(ui, "Open Task Manager (Shift+Esc)", p, false).clicked() {
-                                        *nav = Some("aether://tasks".to_string());
+                                        *nav = Some("samarium://tasks".to_string());
                                     }
                                     if pill_chip(ui, "Reset All Settings to Defaults", p, false).clicked() {
                                         reset_defaults_now = true;
@@ -6570,12 +6619,12 @@ if ($h -ne [IntPtr]::Zero) {{
     }
 }
 
-impl eframe::App for AetherApp {
+impl eframe::App for SamariumApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.main_hwnd.is_none() {
             self.main_hwnd = hwnd_from_frame(frame);
         }
-        // Reclaim Win32 keyboard focus from child WebView2 whenever user clicks in Aether's chrome
+        // Reclaim Win32 keyboard focus from child WebView2 whenever user clicks in Samarium's chrome
         if ctx.input(|i| i.pointer.primary_pressed()) {
             if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
                 if pos.y <= 46.0 || !self.active_viewport_rect.contains(pos) {
@@ -6737,7 +6786,7 @@ impl eframe::App for AetherApp {
         let active_tab = &self.tabs[self.active_tab];
         if active_tab.use_webview2
             && !active_tab.reader_mode
-            && !active_tab.url.starts_with("aether://")
+            && !active_tab.url.starts_with("samarium://")
             && !overlay_open
             && self.active_viewport_rect.width() > 40.0
             && self.active_viewport_rect.height() > 40.0

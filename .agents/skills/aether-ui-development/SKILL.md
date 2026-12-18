@@ -6,7 +6,7 @@ description: >-
   pure-vector icons, and Win32 focus/window controls.
 ---
 
-# Aether Browser — UI Development Skill
+# Samarium Browser — UI Development Skill
 
 Use this skill when editing `crates/browser-app/src/main.rs`, `theme.rs`, `panels.rs`, or `win32_utils.rs`.
 
@@ -17,7 +17,7 @@ Use this skill when editing `crates/browser-app/src/main.rs`, `theme.rs`, `panel
 
 ## WebView2 + egui Interop Rules
 WebView2 renders as a native Win32 child HWND **above** egui. Always follow these 3 rules:
-1. **Popovers & Modals:** Any new floating popover, dropdown, or modal MUST be included in `overlay_open` inside `AetherApp::update()` so `self.webview_host.hide_all()` hides WebView2 cleanly while it is open.
+1. **Popovers & Modals:** Any new floating popover, dropdown, or modal MUST be included in `overlay_open` inside `SamariumApp::update()` so `self.webview_host.hide_all()` hides WebView2 cleanly while it is open.
 2. **Sliding Left Sidebar (`render_unified_sidebar`):**
    - `SidePanel::left` permanently reserves `52.0px` so the webpage NEVER resizes or reflows.
    - `Area::new("left_sidebar_slide_overlay")` renders continuously from `52px` to `234px` using cubic-eased `anim_t` (`240ms`), while `clip_child_webviews_left(hwnd, clip_px)` clips WebView2's left edge via Win32 `SetWindowRgn`.

@@ -10,7 +10,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AiError {
-    #[error("Missing API key for {0}. Add it in Aether Settings → AI & MCP (or set {1}).")]
+    #[error("Missing API key for {0}. Add it in Samarium Settings → AI & MCP (or set {1}).")]
     MissingApiKey(String, String),
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
@@ -34,13 +34,13 @@ pub struct UpdateInfo {
     pub download_url: String,
 }
 
-/// Checks GitHub Releases for a newer version of Aether Browser.
+/// Checks GitHub Releases for a newer version of Samarium Browser.
 pub fn check_github_update(current_version: &str) -> Option<UpdateInfo> {
     let client = Client::builder()
         .timeout(Duration::from_secs(8))
         .connect_timeout(Duration::from_secs(5))
         .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .user_agent(format!("AetherBrowser/{current_version}"))
+        .user_agent(format!("SamariumBrowser/{current_version}"))
         .build()
         .ok()?;
     let resp = client
@@ -154,7 +154,7 @@ pub fn ask_ai(
 
     let context_snippet: String = context_block.chars().take(16_000).collect();
     let full_prompt = format!(
-        "You are {prov_name} built into Aether Browser.\n\nBrowser Context:\n{context_snippet}\n\nUser Request:\n{prompt}"
+        "You are {prov_name} built into Samarium Browser.\n\nBrowser Context:\n{context_snippet}\n\nUser Request:\n{prompt}"
     );
 
     match provider {
@@ -220,7 +220,7 @@ pub fn ask_ai(
             let body = json!({
                 "model": model_name,
                 "messages": [
-                    { "role": "system", "content": format!("You are {prov_name} built into Aether Browser. Be concise and helpful.") },
+                    { "role": "system", "content": format!("You are {prov_name} built into Samarium Browser. Be concise and helpful.") },
                     { "role": "user", "content": full_prompt }
                 ]
             });
@@ -306,7 +306,7 @@ pub struct ControlServerHandle {
     pub running: bool,
 }
 
-/// Start Aether's local HTTP + MCP JSON-RPC 2.0 server for Antigravity remote control.
+/// Start Samarium's local HTTP + MCP JSON-RPC 2.0 server for AI agent remote control.
 pub fn start_control_server(
     port: u16,
     snapshot: Arc<Mutex<BrowserSnapshot>>,
@@ -315,7 +315,7 @@ pub fn start_control_server(
 ) -> ControlServerHandle {
     let addr = format!("127.0.0.1:{port}");
     let Ok(listener) = TcpListener::bind(&addr) else {
-        log::warn!("Could not bind Aether MCP/HTTP control server on {addr}");
+        log::warn!("Could not bind Samarium MCP/HTTP control server on {addr}");
         return ControlServerHandle {
             port,
             running: false,
@@ -414,7 +414,7 @@ fn handle_connection(
             "200 OK",
             json!({
                 "status": "ok",
-                "browser": "Aether",
+                "browser": "Samarium",
                 "version": env!("CARGO_PKG_VERSION"),
                 "mcp_endpoint": "/mcp"
             }),
@@ -493,7 +493,7 @@ fn handle_connection(
         ("GET", "/mcp") => (
             "200 OK",
             json!({
-                "name": "aether-browser",
+                "name": "samarium-browser",
                 "version": env!("CARGO_PKG_VERSION"),
                 "transport": ["streamable-http", "stdio"],
                 "endpoint": "/mcp",
@@ -518,7 +518,7 @@ fn handle_connection(
 
     let payload = serde_json::to_string(&response_json).unwrap_or_else(|_| "{}".to_string());
     let http_resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Mcp-Session-Id, Authorization\r\nMcp-Session-Id: aether-local-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Mcp-Session-Id, Authorization\r\nMcp-Session-Id: samarium-local-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
     );
     let _ = stream.write_all(http_resp.as_bytes());
@@ -527,13 +527,13 @@ fn handle_connection(
 pub fn mcp_tools_list() -> Value {
     json!([
         {
-            "name": "aether_list_tabs",
-            "description": "List all open tabs in Aether Browser",
+            "name": "samarium_list_tabs",
+            "description": "List all open tabs in Samarium Browser",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
-            "name": "aether_open_tab",
-            "description": "Open a new tab at the given URL in Aether Browser",
+            "name": "samarium_open_tab",
+            "description": "Open a new tab at the given URL in Samarium Browser",
             "inputSchema": {
                 "type": "object",
                 "properties": { "url": { "type": "string" } },
@@ -541,8 +541,8 @@ pub fn mcp_tools_list() -> Value {
             }
         },
         {
-            "name": "aether_navigate",
-            "description": "Navigate the active tab in Aether Browser to a URL or search query",
+            "name": "samarium_navigate",
+            "description": "Navigate the active tab in Samarium Browser to a URL or search query",
             "inputSchema": {
                 "type": "object",
                 "properties": { "url": { "type": "string" } },
@@ -550,18 +550,18 @@ pub fn mcp_tools_list() -> Value {
             }
         },
         {
-            "name": "aether_get_page_content",
+            "name": "samarium_get_page_content",
             "description": "Read the active tab's URL, title, and extracted text content",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
-            "name": "aether_get_page_links",
+            "name": "samarium_get_page_links",
             "description": "List clickable links on the active page",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
-            "name": "aether_eval_js",
-            "description": "Execute JavaScript in the active tab via Aether's JS runtime",
+            "name": "samarium_eval_js",
+            "description": "Execute JavaScript in the active tab via Samarium's JS runtime",
             "inputSchema": {
                 "type": "object",
                 "properties": { "code": { "type": "string" } },
@@ -569,7 +569,7 @@ pub fn mcp_tools_list() -> Value {
             }
         },
         {
-            "name": "aether_close_tab",
+            "name": "samarium_close_tab",
             "description": "Close a tab by ID (or the active tab if omitted)",
             "inputSchema": {
                 "type": "object",
@@ -577,12 +577,12 @@ pub fn mcp_tools_list() -> Value {
             }
         },
         {
-            "name": "aether_screenshot",
-            "description": "Capture a PNG screenshot of the Aether Browser window (saved to Pictures/Aether)",
+            "name": "samarium_screenshot",
+            "description": "Capture a PNG screenshot of the Samarium Browser window (saved to Pictures/Samarium)",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
-            "name": "aether_click",
+            "name": "samarium_click",
             "description": "Click an element matching a CSS selector in the active tab",
             "inputSchema": {
                 "type": "object",
@@ -591,7 +591,7 @@ pub fn mcp_tools_list() -> Value {
             }
         },
         {
-            "name": "aether_type",
+            "name": "samarium_type",
             "description": "Focus and type text into an input matching a CSS selector in the active tab",
             "inputSchema": {
                 "type": "object",
@@ -604,7 +604,7 @@ pub fn mcp_tools_list() -> Value {
             }
         },
         {
-            "name": "aether_scroll",
+            "name": "samarium_scroll",
             "description": "Scroll the active page vertically by delta_y pixels (positive = down, negative = up)",
             "inputSchema": {
                 "type": "object",
@@ -653,7 +653,7 @@ pub fn handle_mcp_jsonrpc_opt(
                 "id": id,
                 "result": {
                     "protocolVersion": client_proto,
-                    "serverInfo": { "name": "aether-browser", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": { "name": "samarium-browser", "version": env!("CARGO_PKG_VERSION") },
                     "capabilities": { "tools": {} }
                 }
             })
@@ -684,57 +684,57 @@ pub fn handle_mcp_jsonrpc_opt(
             let tool_name = req["params"]["name"].as_str().unwrap_or("");
             let args = &req["params"]["arguments"];
             let text_result = match tool_name {
-                "aether_list_tabs" => {
+                "samarium_list_tabs" | "aether_list_tabs" => {
                     let snap = snapshot.lock().unwrap();
                     serde_json::to_string_pretty(&snap.tabs).unwrap_or_default()
                 }
-                "aether_open_tab" => {
-                    let url = args["url"].as_str().unwrap_or("aether://newtab");
+                "samarium_open_tab" | "aether_open_tab" => {
+                    let url = args["url"].as_str().unwrap_or("samarium://newtab");
                     let _ = cmd_tx.send(RemoteCommand::OpenTab(url.to_string()));
                     wake_ui();
                     format!("Opened new tab: {url}")
                 }
-                "aether_navigate" => {
-                    let url = args["url"].as_str().unwrap_or("aether://newtab");
+                "samarium_navigate" | "aether_navigate" => {
+                    let url = args["url"].as_str().unwrap_or("samarium://newtab");
                     let _ = cmd_tx.send(RemoteCommand::Navigate(url.to_string()));
                     wake_ui();
                     format!("Navigated active tab to: {url}")
                 }
-                "aether_get_page_content" => {
+                "samarium_get_page_content" | "aether_get_page_content" => {
                     let snap = snapshot.lock().unwrap();
                     format!(
                         "Title: {}\nURL: {}\n\n{}",
                         snap.active_title, snap.active_url, snap.active_text
                     )
                 }
-                "aether_get_page_links" => {
+                "samarium_get_page_links" | "aether_get_page_links" => {
                     let snap = snapshot.lock().unwrap();
                     serde_json::to_string_pretty(&snap.active_links).unwrap_or_default()
                 }
-                "aether_eval_js" => {
+                "samarium_eval_js" | "aether_eval_js" => {
                     let code = args["code"].as_str().unwrap_or("");
                     let _ = cmd_tx.send(RemoteCommand::EvalJs(code.to_string()));
                     wake_ui();
                     "Dispatched JavaScript evaluation to active tab.".to_string()
                 }
-                "aether_close_tab" => {
+                "samarium_close_tab" | "aether_close_tab" => {
                     let tid = args["tab_id"].as_u64();
                     let _ = cmd_tx.send(RemoteCommand::CloseTab(tid));
                     wake_ui();
                     "Closed tab.".to_string()
                 }
-                "aether_screenshot" => {
+                "samarium_screenshot" | "aether_screenshot" => {
                     let _ = cmd_tx.send(RemoteCommand::TakeScreenshot);
                     wake_ui();
-                    "Captured screenshot to Pictures\\Aether.".to_string()
+                    "Captured screenshot to Pictures\\Samarium.".to_string()
                 }
-                "aether_click" => {
+                "samarium_click" | "aether_click" => {
                     let sel = args["selector"].as_str().unwrap_or("");
                     let _ = cmd_tx.send(RemoteCommand::ClickSelector(sel.to_string()));
                     wake_ui();
                     format!("Clicked selector: {sel}")
                 }
-                "aether_type" => {
+                "samarium_type" | "aether_type" => {
                     let sel = args["selector"].as_str().unwrap_or("");
                     let text = args["text"].as_str().unwrap_or("");
                     let submit = args["submit"].as_bool().unwrap_or(false);
@@ -746,7 +746,7 @@ pub fn handle_mcp_jsonrpc_opt(
                     wake_ui();
                     format!("Typed into selector: {sel}")
                 }
-                "aether_scroll" => {
+                "samarium_scroll" | "aether_scroll" => {
                     let dy = args["delta_y"].as_i64().unwrap_or(400) as i32;
                     let _ = cmd_tx.send(RemoteCommand::ScrollPage(dy));
                     wake_ui();
@@ -783,7 +783,7 @@ pub fn handle_mcp_jsonrpc(
     })
 }
 
-/// Runs a standard MCP stdio-to-HTTP bridge (`aether.exe --mcp-stdio`) so Claude Code,
+/// Runs a standard MCP stdio-to-HTTP bridge (`samarium.exe --mcp-stdio`) so Claude Code,
 /// Claude Desktop, Codex CLI, Cursor, Windsurf, Gemini CLI, and any MCP client can
 /// connect directly over stdio.
 pub fn run_mcp_stdio_bridge(port: u16) {
@@ -825,7 +825,7 @@ pub fn run_mcp_stdio_bridge(port: u16) {
         }
         let id = req.get("id").cloned().unwrap_or(Value::Null);
 
-        // Try forwarding to the live Aether browser instance first
+        // Try forwarding to the live Samarium browser instance first
         let forwarded = client.as_ref().and_then(|c| {
             c.post(&endpoint)
                 .header("Content-Type", "application/json")
@@ -839,7 +839,7 @@ pub fn run_mcp_stdio_bridge(port: u16) {
         let out_str = if let Some(resp_text) = forwarded {
             resp_text
         } else {
-            // Fallback so handshake & tool discovery succeed even before Aether GUI is launched
+            // Fallback so handshake & tool discovery succeed even before Samarium GUI is launched
             let fallback = match method {
                 "initialize" => {
                     let client_proto = req["params"]["protocolVersion"]
@@ -850,7 +850,7 @@ pub fn run_mcp_stdio_bridge(port: u16) {
                         "id": id,
                         "result": {
                             "protocolVersion": client_proto,
-                            "serverInfo": { "name": "aether-browser", "version": env!("CARGO_PKG_VERSION") },
+                            "serverInfo": { "name": "samarium-browser", "version": env!("CARGO_PKG_VERSION") },
                             "capabilities": { "tools": {} }
                         }
                     })
@@ -866,7 +866,7 @@ pub fn run_mcp_stdio_bridge(port: u16) {
                         "isError": true,
                         "content": [{
                             "type": "text",
-                            "text": format!("Aether Browser is not running on 127.0.0.1:{port}. Launch aether.exe first and retry.")
+                            "text": format!("Samarium Browser is not running on 127.0.0.1:{port}. Launch samarium.exe first and retry.")
                         }]
                     }
                 }),
@@ -900,7 +900,7 @@ mod tests {
         assert!(list_resp["result"]["tools"].as_array().unwrap().len() >= 6);
 
         let call_resp = handle_mcp_jsonrpc(
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"aether_open_tab","arguments":{"url":"https://example.com"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"samarium_open_tab","arguments":{"url":"https://example.com"}}}"#,
             &snap,
             &tx,
             &wake,

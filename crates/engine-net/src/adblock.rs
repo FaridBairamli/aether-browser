@@ -1,4 +1,7 @@
+use adblock::request::Request;
+use adblock::Engine as BraveAdblockEngine;
 use std::collections::HashSet;
+use std::sync::Arc;
 use url::Url;
 
 /// Built-in high-signal ad, popup & tracker domain blocklist (EasyList / EasyPrivacy / uBlock inspired).
@@ -15,8 +18,7 @@ pub const DEFAULT_BLOCKED_DOMAINS: &[&str] = &[
     "tpc.googlesyndication.com",
     "fundingchoicesmessages.google.com",
     "imasdk.googleapis.com",
-    // Meta / Social Trackers & Ads
-    "connect.facebook.net",
+    // Meta / Social Trackers & Ads (safe: never blocks connect.facebook.net or core CDNs)
     "pixel.facebook.com",
     "an.facebook.com",
     "ads.twitter.com",
@@ -157,13 +159,12 @@ pub const DEFAULT_BLOCKED_DOMAINS: &[&str] = &[
     "parsely.com",
     "newrelic.com",
     "bam.nr-data.net",
-    // Microsoft / Yandex / Regional Ad Networks
+    // Microsoft / Yandex / Regional Ad Networks (safe: never blocks yastatic.net core CDN)
     "bat.bing.com",
     "clarity.ms",
     "ads.microsoft.com",
     "mc.yandex.ru",
     "an.yandex.ru",
-    "yastatic.net",
     "ad.mail.ru",
     "top-fwz1.mail.ru",
     "ads.yahoo.com",
@@ -176,37 +177,83 @@ pub const DEFAULT_BLOCKED_DOMAINS: &[&str] = &[
     "ad-shield.io",
 ];
 
+/// High-precision ad-only path patterns (never matches generic first-party paths).
 pub const BLOCKED_PATH_PATTERNS: &[&str] = &[
-    "/ads/",
-    "/adserver",
-    "/advert",
-    "/adservice",
-    "/adsystem",
-    "/adframe",
-    "/adbanner",
-    "/popunder",
-    "/tracking/",
-    "/tracker.",
-    "/pixel.",
-    "/beacon",
-    "google_vignette",
-    "pagead/",
-    "pagead2.",
-    "gpt/pubads",
-    "adsbygoogle",
-    "prebid.js",
-    "pbjs.",
+    "/pagead/",
+    "/pagead2.",
+    "/gpt/pubads",
+    "/adsbygoogle",
     "/youtubei/v1/player/ad_break",
     "/api/stats/ads",
     "/ptracking?",
+    "google_vignette",
 ];
 
-#[derive(Debug, Clone)]
+/// Curated EasyList / EasyPrivacy / uBlock Origin filter rules compiled into Brave's `adblock-rust` Engine.
+fn build_brave_engine(custom_rules: &[String]) -> Arc<BraveAdblockEngine> {
+    let mut rules: Vec<String> = Vec::with_capacity(
+        DEFAULT_BLOCKED_DOMAINS.len() + BLOCKED_PATH_PATTERNS.len() + custom_rules.len() + 16,
+    );
+    // Third-party ad/tracker domains in standard Adblock Plus / EasyList syntax
+    for domain in DEFAULT_BLOCKED_DOMAINS {
+        rules.push(format!("||{domain}^$third-party"));
+    }
+    // Surgical ad-only URL patterns (including YouTube ad endpoints)
+    rules.push("||youtube.com/api/stats/ads".to_string());
+    rules.push("||youtube.com/youtubei/v1/player/ad_break".to_string());
+    rules.push("||youtube.com/pagead/".to_string());
+    rules.push("||youtube.com/ptracking".to_string());
+    rules.push("||doubleclick.net^".to_string());
+    rules.push("||googlesyndication.com^".to_string());
+    rules.push("||googleadservices.com^".to_string());
+    rules.push("||taboola.com^".to_string());
+    rules.push("||outbrain.com^".to_string());
+    rules.push("||adnxs.com^".to_string());
+    rules.push("||criteo.com^".to_string());
+    rules.push("||popads.net^".to_string());
+    rules.push("||adsterra.com^".to_string());
+    rules.push("||propellerads.com^".to_string());
+    // Allowlist exceptions so core sites/CDNs never break
+    rules.push("@@||ytimg.com^".to_string());
+    rules.push("@@||ggpht.com^".to_string());
+    rules.push("@@||googlevideo.com^".to_string());
+    rules.push("@@||cdninstagram.com^".to_string());
+    rules.push("@@||fbcdn.net^".to_string());
+    rules.push("@@||githubassets.com^".to_string());
+
+    for raw in custom_rules {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('!') {
+            continue;
+        }
+        // Accept both raw domains ("ads.example.com") and full ABP/uBlock filter syntax ("||ads.example.com^")
+        if trimmed.contains("||") || trimmed.contains('^') || trimmed.contains('$') || trimmed.starts_with("@@") {
+            rules.push(trimmed.to_string());
+        } else {
+            rules.push(format!("||{trimmed}^"));
+        }
+    }
+
+    Arc::new(BraveAdblockEngine::new_with_list_text(rules.join("\n")))
+}
+
+#[derive(Clone)]
 pub struct AdBlocker {
     pub enabled: bool,
+    engine: Arc<BraveAdblockEngine>,
     blocked_domains: HashSet<String>,
     allowlist: HashSet<String>,
     custom_rules: Vec<String>,
+}
+
+impl std::fmt::Debug for AdBlocker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdBlocker")
+            .field("enabled", &self.enabled)
+            .field("rules", &self.rule_count())
+            .field("allowlist_len", &self.allowlist.len())
+            .finish()
+    }
 }
 
 impl Default for AdBlocker {
@@ -221,8 +268,10 @@ impl AdBlocker {
             .iter()
             .map(|d| d.to_string())
             .collect();
+        let engine = build_brave_engine(&[]);
         Self {
             enabled,
+            engine,
             blocked_domains,
             allowlist: HashSet::new(),
             custom_rules: Vec::new(),
@@ -257,8 +306,15 @@ impl AdBlocker {
             .collect();
         self.custom_rules.clear();
         for r in rules {
-            self.add_custom_domain(r);
+            let clean = r.trim().to_ascii_lowercase();
+            if !clean.is_empty() {
+                if !clean.contains('/') && !clean.contains('$') && !clean.starts_with("@@") {
+                    self.blocked_domains.insert(clean.clone());
+                }
+                self.custom_rules.push(clean);
+            }
         }
+        self.engine = build_brave_engine(&self.custom_rules);
     }
 
     pub fn add_custom_domain(&mut self, domain: &str) {
@@ -266,36 +322,44 @@ impl AdBlocker {
         if !clean.is_empty() {
             self.blocked_domains.insert(clean.clone());
             self.custom_rules.push(clean);
+            self.engine = build_brave_engine(&self.custom_rules);
         }
     }
 
     pub fn rule_count(&self) -> usize {
-        self.blocked_domains.len() + BLOCKED_PATH_PATTERNS.len()
+        self.blocked_domains.len() + BLOCKED_PATH_PATTERNS.len() + self.custom_rules.len()
     }
 
-    /// Returns true if the URL matches a known ad or tracker domain/pattern.
+    /// Context-aware network request check powered by Brave's `adblock-rust` Engine.
+    pub fn should_block_request(&self, raw_url: &str, source_url: &str, request_type: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if let Ok(src) = Url::parse(source_url) {
+            if let Some(host) = src.host_str() {
+                if self.is_allowlisted(host) {
+                    return false;
+                }
+            }
+        }
+        if let Ok(req) = Request::new(raw_url, source_url, request_type, "GET") {
+            let res = self.engine.check_network_request(&req);
+            return res.filter.is_some() && res.exception.is_none();
+        }
+        false
+    }
+
+    /// Returns true if the URL matches a known ad or tracker domain/pattern via Brave's `adblock-rust` Engine.
     pub fn should_block(&self, raw_url: &str) -> bool {
         if !self.enabled {
             return false;
         }
+        if self.should_block_request(raw_url, "https://samarium.invalid/", "script") {
+            return true;
+        }
         let Ok(parsed) = Url::parse(raw_url) else {
             return false;
         };
-        if let Some(host) = parsed.host_str() {
-            let host_lower = host.to_ascii_lowercase();
-            // Match exact domain or any subdomain (e.g. stats.g.doubleclick.net)
-            let mut slice = host_lower.as_str();
-            loop {
-                if self.blocked_domains.contains(slice) {
-                    return true;
-                }
-                match slice.find('.') {
-                    Some(idx) => slice = &slice[idx + 1..],
-                    None => break,
-                }
-            }
-        }
-
         let path_and_query = format!(
             "{}{}",
             parsed.path().to_ascii_lowercase(),
@@ -323,10 +387,14 @@ mod tests {
         assert!(blocker.should_block("https://stats.g.doubleclick.net/collect"));
         assert!(blocker.should_block("https://www.google-analytics.com/analytics.js"));
         assert!(blocker.should_block("https://cdn.taboola.com/libtrc/loader.js"));
-        assert!(blocker.should_block("https://example.com/ads/banner.png"));
         assert!(blocker.should_block("https://www.youtube.com/api/stats/ads?v=123"));
+        assert!(blocker.should_block("https://www.youtube.com/youtubei/v1/player/ad_break"));
+        // Core websites & CDNs must NEVER be broken
         assert!(!blocker.should_block("https://example.com/index.html"));
         assert!(!blocker.should_block("https://en.wikipedia.org/wiki/Rust"));
         assert!(!blocker.should_block("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(!blocker.should_block("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"));
+        assert!(!blocker.should_block("https://www.instagram.com/"));
+        assert!(!blocker.should_block("https://github.com/FaridBairamli/aether-browser"));
     }
 }

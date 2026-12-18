@@ -220,8 +220,10 @@ pub enum DohPref {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemePreset {
-    AetherDark,
-    AetherLight,
+    #[serde(alias = "AetherDark")]
+    SamariumDark,
+    #[serde(alias = "AetherLight")]
+    SamariumLight,
     Nord,
     CatppuccinMocha,
     EmeraldNight,
@@ -230,8 +232,8 @@ pub enum ThemePreset {
 impl ThemePreset {
     pub fn name(&self) -> &'static str {
         match self {
-            ThemePreset::AetherDark => "Aether Dark",
-            ThemePreset::AetherLight => "Aether Light",
+            ThemePreset::SamariumDark => "Samarium Dark",
+            ThemePreset::SamariumLight => "Samarium Light",
             ThemePreset::Nord => "Nord",
             ThemePreset::CatppuccinMocha => "Catppuccin Mocha",
             ThemePreset::EmeraldNight => "Emerald Night",
@@ -239,13 +241,13 @@ impl ThemePreset {
     }
 
     pub fn is_dark(&self) -> bool {
-        !matches!(self, ThemePreset::AetherLight)
+        !matches!(self, ThemePreset::SamariumLight)
     }
 
     pub fn all() -> &'static [ThemePreset] {
         &[
-            ThemePreset::AetherDark,
-            ThemePreset::AetherLight,
+            ThemePreset::SamariumDark,
+            ThemePreset::SamariumLight,
             ThemePreset::Nord,
             ThemePreset::CatppuccinMocha,
             ThemePreset::EmeraldNight,
@@ -360,7 +362,7 @@ fn default_ai_provider() -> AiProvider {
 }
 
 fn default_theme() -> ThemePreset {
-    ThemePreset::AetherDark
+    ThemePreset::SamariumDark
 }
 fn default_true() -> bool {
     true
@@ -378,7 +380,7 @@ fn default_mcp_port() -> u16 {
     47777
 }
 fn default_sync_folder() -> String {
-    "G:\\My Drive\\AetherSync".to_string()
+    "G:\\My Drive\\SamariumSync".to_string()
 }
 fn default_profile_name() -> String {
     "Default".to_string()
@@ -412,7 +414,7 @@ impl Default for BrowserSettings {
             new_tab_mode: NewTabMode::InstantSearch,
             search_engine: SearchEnginePref::Brave,
             dark_mode: true,
-            theme: ThemePreset::AetherDark,
+            theme: ThemePreset::SamariumDark,
             adblock_enabled: true,
             block_third_party_cookies: true,
             doh_provider: DohPref::Cloudflare,
@@ -468,9 +470,9 @@ impl Storage {
         let dir = data_dir()?;
         std::fs::create_dir_all(&dir)?;
         let filename = if clean.eq_ignore_ascii_case("default") {
-            "aether.db".to_string()
+            "samarium.db".to_string()
         } else {
-            format!("aether_{clean}.db")
+            format!("samarium_{clean}.db")
         };
         let conn = Connection::open(dir.join(filename))?;
         let storage = Self {
@@ -487,7 +489,7 @@ impl Storage {
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let name = entry.file_name().to_string_lossy().to_string();
-                    if let Some(rest) = name.strip_prefix("aether_").and_then(|s| s.strip_suffix(".db")) {
+                    if let Some(rest) = name.strip_prefix("samarium_").and_then(|s| s.strip_suffix(".db")) {
                         if !rest.is_empty() && !profiles.iter().any(|p| p.eq_ignore_ascii_case(rest)) {
                             profiles.push(rest.to_string());
                         }
@@ -580,7 +582,7 @@ impl Storage {
 
     // --- History ---
     pub fn record_visit(&self, url: &str, title: &str) -> Result<(), StorageError> {
-        if url.starts_with("aether://") {
+        if url.starts_with("samarium://") || url.starts_with("aether://") {
             return Ok(());
         }
         self.conn.execute(
@@ -951,8 +953,70 @@ fn sanitize_profile(name: &str) -> String {
     }
 }
 
+fn copy_dir_recursive_skip_cache(src: &std::path::Path, dst: &std::path::Path) {
+    let _ = std::fs::create_dir_all(dst);
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        // Skip ephemeral WebView2 caches so first-launch migration is near-instant
+        if matches!(
+            name_str.as_ref(),
+            "Cache" | "Code Cache" | "GPUCache" | "GrShaderCache" | "GraphiteDawnCache" | "ShaderCache"
+        ) {
+            continue;
+        }
+        let target_name = if name_str == "aether.db" {
+            "samarium.db".to_string()
+        } else if name_str == "aether.db-wal" {
+            "samarium.db-wal".to_string()
+        } else if name_str == "aether.db-shm" {
+            "samarium.db-shm".to_string()
+        } else if let Some(rest) = name_str.strip_prefix("aether_") {
+            format!("samarium_{rest}")
+        } else {
+            name_str.to_string()
+        };
+        let dst_path = dst.join(target_name);
+        if path.is_dir() {
+            copy_dir_recursive_skip_cache(&path, &dst_path);
+        } else if !dst_path.exists() {
+            let _ = std::fs::copy(&path, &dst_path);
+        }
+    }
+}
+
+/// Automatically migrates legacy Aether Browser data (`%APPDATA%\Aether\AetherBrowser` and
+/// `G:\My Drive\AetherSync\aether_sync.enc`) to Samarium on first launch without deleting originals.
+pub fn migrate_legacy_aether_data() {
+    static MIGRATED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    MIGRATED.get_or_init(|| {
+        if let (Some(old_proj), Some(new_proj)) = (
+            ProjectDirs::from("dev", "Aether", "AetherBrowser"),
+            ProjectDirs::from("dev", "Samarium", "SamariumBrowser"),
+        ) {
+            let old_dir = old_proj.data_dir();
+            let new_dir = new_proj.data_dir();
+            if old_dir.exists() && !new_dir.join("samarium.db").exists() {
+                copy_dir_recursive_skip_cache(old_dir, new_dir);
+            }
+        }
+        let old_sync = std::path::Path::new("G:\\My Drive\\AetherSync\\aether_sync.enc");
+        let new_sync_dir = std::path::Path::new("G:\\My Drive\\SamariumSync");
+        let new_sync = new_sync_dir.join("samarium_sync.enc");
+        if old_sync.exists() && !new_sync.exists() {
+            let _ = std::fs::create_dir_all(new_sync_dir);
+            let _ = std::fs::copy(old_sync, new_sync);
+        }
+    });
+}
+
 pub fn data_dir() -> Result<PathBuf, StorageError> {
-    if let Some(proj) = ProjectDirs::from("dev", "Aether", "AetherBrowser") {
+    migrate_legacy_aether_data();
+    if let Some(proj) = ProjectDirs::from("dev", "Samarium", "SamariumBrowser") {
         Ok(proj.data_dir().to_path_buf())
     } else {
         Ok(PathBuf::from("."))
@@ -977,7 +1041,7 @@ mod tests {
             .add_bookmark("https://example.com", "Example", "General")
             .unwrap();
         store
-            .add_note("Rust Note", "Aether is fast", "https://example.com")
+            .add_note("Rust Note", "Samarium is fast", "https://example.com")
             .unwrap();
         store
             .save_user_script("Hello", "*", "console.log('hi')", true)
@@ -987,7 +1051,7 @@ mod tests {
         assert_eq!(store.import_bitwarden_csv(csv).unwrap(), 1);
         assert_eq!(store.list_vault_entries().unwrap().len(), 1);
 
-        let tmp = std::env::temp_dir().join("aether_sync_test.enc");
+        let tmp = std::env::temp_dir().join("samarium_sync_test.enc");
         let count = sync::export_encrypted_sync(
             &store,
             &Workspace::default_list(),

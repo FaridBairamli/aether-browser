@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="assets/aether.png" alt="Aether Browser Logo" width="128" height="128" />
+<img src="assets/samarium.png" alt="Samarium Browser Logo" width="128" height="128" />
 
-# Aether Browser
+# Samarium Browser
 
 **A fast, stealth-mode desktop web browser for Windows written in Rust.**  
 *Custom pure-Rust web engine • WebView2 Dual-Mode • 3-Layer AdBlocker • Gemini AI • Universal MCP*
@@ -20,7 +20,7 @@
 
 ## Overview
 
-**Aether** is an open-source, keyboard-driven Windows desktop browser built around a **Precision Carbon** minimal UI, low memory usage, built-in ad & tracker blocking, and native AI agent automation. It combines a **from-scratch 10-crate pure-Rust web engine** (HTML5 parser, CSS cascade, flexbox layout, `boa_engine` JavaScript, `wgpu` DirectX 12 renderer) with an instant **1-click WebView2 Dual-Mode** for full compatibility with modern web apps like YouTube, GitHub, Figma, and Gmail.
+**Samarium** is an open-source, keyboard-driven Windows desktop browser built around a **Precision Carbon** minimal UI, low memory usage, built-in ad & tracker blocking, and native AI agent automation. It combines a **from-scratch 10-crate pure-Rust web engine** (HTML5 parser, CSS cascade, flexbox layout, `boa_engine` JavaScript, `wgpu` DirectX 12 renderer) with an instant **1-click WebView2 Dual-Mode** for full compatibility with modern web apps like YouTube, GitHub, Figma, and Gmail.
 
 ---
 
@@ -42,35 +42,35 @@
 - **Built-in Privacy Tools** — DNS-over-HTTPS (Cloudflare / Quad9 / Google), Private/Incognito tabs, and per-site permissions.
 
 ### AI, Productivity & Encrypted Sync
-- **Built-in Gemini AI Sidebar** — Summarize, analyze, or ask questions about any open webpage directly inside Aether.
-- **Universal MCP Server** — Control Aether from **Claude Code, OpenAI Codex CLI, Cursor, Windsurf, Claude Desktop, Gemini CLI, and Antigravity** over Streamable HTTP or `--mcp-stdio`.
+- **Built-in Gemini AI Sidebar** — Summarize, analyze, or ask questions about any open webpage directly inside Samarium.
+- **Universal MCP Server** — Control Samarium from **Claude Code, OpenAI Codex CLI, Cursor, Windsurf, Claude Desktop, Gemini CLI, and Antigravity** over Streamable HTTP or `--mcp-stdio`.
 - **Power-User Toolkit** — DevTools (`F12`: DOM, JS Console REPL, Network, JSON Formatter, Viewport Resizer), Reader Mode (`Alt+R`), Side Notes & Web Clipper, Bitwarden CSV Vault import, Custom Plugins & User Scripts, and AES-256-GCM encrypted Google Drive sync.
 
 ---
 
 ## Universal MCP Integration (Claude Code, Codex, Cursor, Antigravity & More)
 
-Aether exposes a **standard Model Context Protocol (MCP)** server over both **Streamable HTTP** (`http://127.0.0.1:47777/mcp`) and **Stdio** (`aether.exe --mcp-stdio`), so any AI coding agent or desktop assistant can inspect and control your browser.
+Samarium exposes a **standard Model Context Protocol (MCP)** server over both **Streamable HTTP** (`http://127.0.0.1:47777/mcp`) and **Stdio** (`samarium.exe --mcp-stdio`), so any AI coding agent or desktop assistant can inspect and control your browser.
 
-- **Tools Exposed (11):** `aether_list_tabs`, `aether_open_tab`, `aether_navigate`, `aether_get_page_content`, `aether_get_page_links`, `aether_eval_js`, `aether_close_tab`, `aether_screenshot`, `aether_click`, `aether_type`, `aether_scroll`
-- **In-App Quick Setup:** Click the green **`● MCP`** badge inside Aether's address bar for 1-click copyable configs.
+- **Tools Exposed (11):** `samarium_list_tabs`, `samarium_open_tab`, `samarium_navigate`, `samarium_get_page_content`, `samarium_get_page_links`, `samarium_eval_js`, `samarium_close_tab`, `samarium_screenshot`, `samarium_click`, `samarium_type`, `samarium_scroll`
+- **In-App Quick Setup:** Click the green **`● MCP`** badge inside Samarium's address bar for 1-click copyable configs.
 
 ### Claude Code
 ```powershell
-claude mcp add --transport http aether http://127.0.0.1:47777/mcp
+claude mcp add --transport http samarium http://127.0.0.1:47777/mcp
 ```
 
 ### OpenAI Codex CLI
 ```powershell
-codex mcp add aether -- "C:\Users\<You>\AppData\Local\Aether\aether.exe" --mcp-stdio
+codex mcp add samarium -- "C:\Users\<You>\AppData\Local\Samarium\samarium.exe" --mcp-stdio
 ```
 
 ### Cursor / Windsurf / Claude Desktop / Antigravity (`mcpServers` JSON)
 ```json
 {
   "mcpServers": {
-    "aether": {
-      "command": "C:\\Users\\<You>\\AppData\\Local\\Aether\\aether.exe",
+    "samarium": {
+      "command": "C:\\Users\\<You>\\AppData\\Local\\Samarium\\samarium.exe",
       "args": ["--mcp-stdio"]
     }
   }
@@ -81,7 +81,7 @@ codex mcp add aether -- "C:\Users\<You>\AppData\Local\Aether\aether.exe" --mcp-s
 
 ## Architecture
 
-Aether is organized as a clean **10-crate Cargo workspace**:
+Samarium is organized as a clean **10-crate Cargo workspace**:
 
 | Crate | Responsibility |
 | :--- | :--- |
@@ -109,7 +109,7 @@ Aether is organized as a clean **10-crate Cargo workspace**:
 | `Ctrl+\` | Toggle Split-Screen |
 | `F12` / `Ctrl+Shift+I` | Toggle DevTools |
 | `Alt+R` | Toggle Reader Mode |
-| `Ctrl+Shift+S` | Capture Window Screenshot (`Pictures\Aether\`) |
+| `Ctrl+Shift+S` | Capture Window Screenshot (`Pictures\Samarium\`) |
 | `Ctrl+H` / `Ctrl+B` / `Ctrl+J` | History / Bookmarks / Downloads |
 | `j` / `k` / `Shift+H` / `Shift+L` / `/` | Vim-style scroll, back/forward, and focus URL bar |
 
@@ -118,8 +118,8 @@ Aether is organized as a clean **10-crate Cargo workspace**:
 ## Download & Install
 
 ### Prebuilt Windows Release (Recommended)
-1. Download the latest **`Aether-*-win64.zip`** from the [Releases page](https://github.com/FaridBairamli/aether-browser/releases/latest).
-2. Extract the archive and launch **`aether.exe`** directly (portable), or run **`Install-Aether.ps1`** to install to `%LOCALAPPDATA%\Aether` with Start Menu and Desktop shortcuts.
+1. Download the latest **`Samarium-*-win64.zip`** from the [Releases page](https://github.com/FaridBairamli/aether-browser/releases/latest).
+2. Extract the archive and launch **`samarium.exe`** directly (portable), or run **`Install-Samarium.ps1`** to install to `%LOCALAPPDATA%\Samarium` with Start Menu and Desktop shortcuts.
 
 ### Build from Source
 Requires **Rust (stable)** and **Windows 10/11** (WebView2 Runtime is pre-installed on Windows 11).
@@ -135,7 +135,7 @@ cargo build --release -p browser-app
 cargo test --workspace
 
 # Install locally with Desktop & Start Menu shortcuts
-powershell -ExecutionPolicy Bypass -File .\installer\Install-Aether.ps1
+powershell -ExecutionPolicy Bypass -File .\installer\Install-Samarium.ps1
 ```
 
 ---

@@ -6,7 +6,7 @@ description: >-
   WebView2 Dual-Mode (webview_host.rs).
 ---
 
-# Aether Browser — Engine & WebView2 Debugging Skill
+# Samarium Browser — Engine & WebView2 Debugging Skill
 
 Use this skill when diagnosing networking, rendering, JS execution, or memory usage issues.
 

@@ -29,7 +29,7 @@ pub struct JsEvalOutput {
     pub injected_css: Vec<String>,
 }
 
-/// Pure-Rust embedded JavaScript runtime powered by `boa_engine` with Aether DOM bindings.
+/// Pure-Rust embedded JavaScript runtime powered by `boa_engine` with Samarium DOM bindings.
 pub struct JsRuntime;
 
 impl JsRuntime {
@@ -135,12 +135,12 @@ impl JsRuntime {
             .build();
         let _ = ctx.register_global_property(js_string!("window"), win_obj, Attribute::all());
 
-        // aether metadata object
-        let aether_obj = ObjectInitializer::new(&mut ctx)
-            .property(js_string!("version"), js_string!("0.3.0"), Attribute::READONLY)
+        // samarium metadata object
+        let samarium_obj = ObjectInitializer::new(&mut ctx)
+            .property(js_string!("version"), js_string!("1.0.1"), Attribute::READONLY)
             .property(js_string!("engine"), js_string!("boa_engine"), Attribute::READONLY)
             .build();
-        let _ = ctx.register_global_property(js_string!("aether"), aether_obj, Attribute::READONLY);
+        let _ = ctx.register_global_property(js_string!("samarium"), samarium_obj, Attribute::READONLY);
 
         let mut output = JsEvalOutput::default();
 
@@ -191,7 +191,7 @@ mod tests {
         let out = JsRuntime::eval_with_page(
             "https://example.com",
             "Example",
-            "Hello world from Aether",
+            "Hello world from Samarium",
             r#"
                 console.log("Title is:", document.title);
                 document.setTitle("Updated by JS");

@@ -10,3 +10,4 @@ url.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
+adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver"] }

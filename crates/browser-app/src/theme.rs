@@ -25,7 +25,7 @@ pub struct Palette {
 impl Palette {
     pub fn from_preset(preset: ThemePreset) -> Self {
         match preset {
-            ThemePreset::AetherDark => Self {
+            ThemePreset::SamariumDark => Self {
                 shell_bg: Color32::from_rgb(9, 9, 11),         // #09090B pitch-black carbon
                 sidebar_bg: Color32::from_rgb(12, 12, 15),     // #0C0C0F
                 surface: Color32::from_rgb(20, 20, 23),        // #141417 stealth omnibox / tiles
@@ -41,7 +41,7 @@ impl Palette {
                 success: Color32::from_rgb(16, 185, 129),      // #10B981 emerald MCP dot
                 viewport_bg: Color32::from_rgb(13, 13, 16),    // #0D0D10
             },
-            ThemePreset::AetherLight => Self {
+            ThemePreset::SamariumLight => Self {
                 shell_bg: Color32::from_rgb(236, 240, 247),
                 sidebar_bg: Color32::from_rgb(243, 246, 251),
                 surface: Color32::from_rgb(255, 255, 255),
@@ -465,15 +465,15 @@ pub fn site_badge(url: &str, title: &str, is_private: bool, default_accent: Colo
     if is_private {
         return ("P".to_string(), Color32::from_rgb(168, 85, 247));
     }
-    if url.starts_with("aether://") {
+    if url.starts_with("samarium://") {
         let _ = default_accent;
         return match url {
-            "aether://settings" => ("⚙".to_string(), Color32::from_rgb(99, 102, 241)),
-            "aether://tasks" => ("T".to_string(), Color32::from_rgb(16, 185, 129)),
-            "aether://plugins" => ("P".to_string(), Color32::from_rgb(245, 158, 11)),
-            "aether://history" => ("🕒".to_string(), Color32::from_rgb(14, 165, 233)),
-            "aether://bookmarks" => ("★".to_string(), Color32::from_rgb(168, 85, 247)),
-            "aether://downloads" => ("↓".to_string(), Color32::from_rgb(6, 182, 212)),
+            "samarium://settings" => ("⚙".to_string(), Color32::from_rgb(99, 102, 241)),
+            "samarium://tasks" => ("T".to_string(), Color32::from_rgb(16, 185, 129)),
+            "samarium://plugins" => ("P".to_string(), Color32::from_rgb(245, 158, 11)),
+            "samarium://history" => ("🕒".to_string(), Color32::from_rgb(14, 165, 233)),
+            "samarium://bookmarks" => ("★".to_string(), Color32::from_rgb(168, 85, 247)),
+            "samarium://downloads" => ("↓".to_string(), Color32::from_rgb(6, 182, 212)),
             _ => ("A".to_string(), Color32::from_rgb(71, 85, 105)),
         };
     }

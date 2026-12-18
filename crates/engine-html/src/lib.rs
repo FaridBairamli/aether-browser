@@ -635,7 +635,7 @@ mod tests {
             <!DOCTYPE html>
             <html>
               <head>
-                <title>Aether &amp; Rust</title>
+                <title>Samarium &amp; Rust</title>
                 <link rel="stylesheet" href="/app.css">
                 <style>body { color: #222; }</style>
               </head>
@@ -648,7 +648,7 @@ mod tests {
             </html>
         "#;
         let doc = parse_html(html);
-        assert_eq!(doc.title().as_deref(), Some("Aether & Rust"));
+        assert_eq!(doc.title().as_deref(), Some("Samarium & Rust"));
         assert_eq!(doc.external_stylesheet_hrefs(), vec!["/app.css"]);
         assert_eq!(doc.inline_stylesheets().len(), 1);
         let a_id = doc.find_first_tag("a").unwrap();

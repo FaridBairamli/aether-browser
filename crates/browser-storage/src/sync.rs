@@ -25,14 +25,22 @@ struct EncryptedEnvelope {
     ciphertext_b64: String,
 }
 
-fn derive_key(passphrase: &str) -> [u8; 32] {
+fn derive_key_with_salt(salt: &[u8], passphrase: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"aether-browser-sync-v1:");
+    hasher.update(salt);
     hasher.update(passphrase.as_bytes());
     let digest = hasher.finalize();
     let mut key = [0u8; 32];
     key.copy_from_slice(&digest);
     key
+}
+
+fn derive_key(passphrase: &str) -> [u8; 32] {
+    derive_key_with_salt(b"samarium-browser-sync-v1:", passphrase)
+}
+
+fn derive_legacy_key(passphrase: &str) -> [u8; 32] {
+    derive_key_with_salt(b"aether-browser-sync-v1:", passphrase)
 }
 
 fn make_nonce(passphrase: &str, ts: u128) -> [u8; 12] {
@@ -107,9 +115,18 @@ pub fn import_encrypted_sync(
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| StorageError::Crypto("invalid key length".into()))?;
     let nonce = Nonce::from_slice(&nonce_bytes);
-    let plaintext = cipher
-        .decrypt(nonce, ciphertext.as_ref())
-        .map_err(|_| StorageError::Crypto("wrong passphrase or corrupted sync file".into()))?;
+    let plaintext = match cipher.decrypt(nonce, ciphertext.as_ref()) {
+        Ok(pt) => pt,
+        Err(_) => {
+            // Backward-compatible fallback for legacy Aether sync envelopes
+            let legacy_key = derive_legacy_key(passphrase);
+            let legacy_cipher = Aes256Gcm::new_from_slice(&legacy_key)
+                .map_err(|_| StorageError::Crypto("invalid key length".into()))?;
+            legacy_cipher
+                .decrypt(nonce, ciphertext.as_ref())
+                .map_err(|_| StorageError::Crypto("wrong passphrase or corrupted sync file".into()))?
+        }
+    };
 
     let bundle: SyncBundle = serde_json::from_slice(&plaintext)?;
     for bm in &bundle.bookmarks {
